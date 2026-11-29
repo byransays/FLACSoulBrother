@@ -18,7 +18,7 @@ from flacsoulbrother import progress as prog
 from flacsoulbrother.library import DISC_FOLDER, Album, scan_albums
 from flacsoulbrother.matching import is_partial_album, match_tracks, score_album, track_info
 from flacsoulbrother.soulseek import (
-    DEFAULT_TIME_LIMIT, Result, SockseekDownloader, album_dir, describe_quality, find_executable,
+    DEFAULT_TIME_LIMIT, LoginError, Result, SockseekDownloader, album_dir, describe_quality, find_executable,
     list_flacs, safe_name,
 )
 
@@ -183,20 +183,33 @@ class Run:
         """Process albums, calling ``wait_to_continue(batch_size)`` after each batch.
         It returns False to stop the run."""
         size = self.settings.batch_size
-        for i, row in enumerate(remaining, start=1):
-            if should_stop():
-                self.log("Stopped. Progress is saved, run again to continue.")
-                break
-            self.log(f"\n[{i}/{len(remaining)}] {row['album_artist']} - {row['album']}")
-            on_album_start(row)
-            self.process_album(row, downloader)
-            on_album(i, len(remaining))
-            if i % size == 0 and i < len(remaining):
-                self.log(f"\nBatch of {size} finished.")
-                if not wait_to_continue(size):
+        try:
+            for i, row in enumerate(remaining, start=1):
+                if should_stop():
                     self.log("Stopped. Progress is saved, run again to continue.")
                     break
-        self._cleanup_staging()
+                self.log(f"\n[{i}/{len(remaining)}] {row['album_artist']} - {row['album']}")
+                on_album_start(row)
+                try:
+                    self.process_album(row, downloader)
+                except LoginError as err:
+                    # Not this album's fault: it's left as it was, for next run.
+                    self.log(f"  Stopped the run: {err}")
+                    raise
+                on_album(i, len(remaining))
+                if i % size == 0 and i < len(remaining):
+                    self.log(f"\nBatch of {size} finished.")
+                    close = getattr(downloader, "close", None)
+                    if close:
+                        close()  # don't stay logged in to Soulseek while paused
+                    if not wait_to_continue(size):
+                        self.log("Stopped. Progress is saved, run again to continue.")
+                        break
+        finally:
+            close = getattr(downloader, "close", None)
+            if close:
+                close()  # log out of Soulseek: stop sockseek's background service
+            self._cleanup_staging()
         counts = self.counts()
         self.log("\nSummary: " + ", ".join(f"{n} {st}" for st, n in sorted(counts.items())))
 

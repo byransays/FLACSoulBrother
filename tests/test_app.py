@@ -951,3 +951,111 @@ def test_windows_swap_script_quotes_paths(tmp_path):
     assert "Wait-Process -Id 42" in text and "Bryan''s FSB" in text
     assert "Start-Process" in text
     assert "Start-Process" not in helper_script(p, pid=42, relaunch=False, windows=True)
+
+
+# Soulseek login
+
+LOGIN_TIMEOUT_LINE = ("[error] [soulseek] Failed to ensure Soulseek connection and login: "
+                      "System.TimeoutException: The wait timed out after 5000 milliseconds")
+
+
+def counting_script(tmp_path, line):
+    """A fake sockseek that counts its runs, prints ``line`` and then hangs, the
+    way sockseek keeps retrying a login that the server doesn't answer."""
+    counter = tmp_path / "runs.txt"
+    return counter, fake_sockseek(tmp_path, (
+        "import sys, time\n"
+        f"open({str(counter)!r}, 'a').write('x')\n"
+        f"print({line!r}, flush=True)\n"
+        "time.sleep(60)\n"))
+
+
+def test_login_timeout_waits_then_stops_the_run(tmp_path):
+    import time
+    from flacsoulbrother.soulseek import LoginError
+    counter, cmd = counting_script(tmp_path, LOGIN_TIMEOUT_LINE)
+    lines = []
+    d = ScriptDownloader(cmd, on_output=lines.append, time_limit=0, use_service=False)
+    d.login_waits = (0.2, 0.2)
+    start = time.monotonic()
+    with pytest.raises(LoginError, match="server kept not answering"):
+        d.download("A", "B", tmp_path / "staging")
+    assert time.monotonic() - start < 10  # not left hanging until the time limit
+    assert len(counter.read_text()) == 3  # first try, then one per wait
+    assert sum("Waiting" in line for line in lines) == 2
+
+
+def test_rejected_login_stops_at_once(tmp_path):
+    from flacsoulbrother.soulseek import LoginError
+    counter, cmd = counting_script(
+        tmp_path, "[error] Soulseek login failed: The server rejected login attempt: INVALIDPASS")
+    d = ScriptDownloader(cmd, on_output=lambda line: None, time_limit=0, use_service=False)
+    with pytest.raises(LoginError, match="username or password"):
+        d.download("A", "B", tmp_path / "staging")
+    assert len(counter.read_text()) == 1
+
+
+def test_login_problems_are_recognised():
+    from flacsoulbrother.soulseek import login_problem
+    assert login_problem(LOGIN_TIMEOUT_LINE) == "failed"
+    assert login_problem("[warn] [soulseek] Soulseek server kicked this client, probably "
+                         "because the same account logged in elsewhere.") == "kicked"
+    assert login_problem("Missing Soulseek username and password.") == "rejected"
+    assert login_problem("[007] SongJob: downloading: A - B") is None
+
+
+def test_stop_during_login_wait_ends_quickly(tmp_path):
+    import threading
+    import time
+    counter, cmd = counting_script(tmp_path, LOGIN_TIMEOUT_LINE)
+    d = ScriptDownloader(cmd, on_output=lambda line: None, time_limit=0, use_service=False)
+    d.login_waits = (60,)
+    threading.Timer(1.5, d.cancel).start()
+    start = time.monotonic()
+    result = d.download("A", "B", tmp_path / "staging")
+    assert result.cancelled and time.monotonic() - start < 10
+
+
+class LoginFailingDownloader(FakeDownloader):
+    def download(self, artist, album, target):
+        from flacsoulbrother.soulseek import LoginError
+        self.calls.append((artist, album))
+        raise LoginError("Couldn't log in to Soulseek")
+
+    def close(self):
+        self.closed = True
+
+
+def test_login_failure_stops_the_run_and_keeps_the_album(library, tmp_path):
+    from flacsoulbrother.soulseek import LoginError
+    from flacsoulbrother.workflow import Run, Settings
+    out = tmp_path / "out"
+    out.mkdir()
+    run = Run(Settings(library, out, batch_size=50), log=lambda t: None)
+    d = LoginFailingDownloader()
+    with pytest.raises(LoginError):
+        run.download_all(run.scan(), d, lambda n: True)
+    assert len(d.calls) == 1 and d.closed
+    assert {r["status"] for r in read_progress(out).values()} == {prog.PENDING}
+
+
+def test_runs_go_through_the_logged_in_service(tmp_path):
+    class Service:
+        url = "http://127.0.0.1:5999"
+    d = SockseekDownloader("sockseek", "--user me --pass secret --max-retries 5")
+    d._ensure_service = lambda: Service()
+    cmd = d._session_args(d.command("A", "B", tmp_path))
+    assert "--user" not in cmd and "secret" not in cmd  # the service has the login
+    assert cmd[-2:] == ["--remote", Service.url] and "--max-retries" in cmd
+    assert not SockseekDownloader("/bin/sldl").use_service
+
+
+def test_service_log_shows_only_warnings_and_spots_login_trouble():
+    lines = []
+    d = SockseekDownloader("sockseek", on_output=lines.append)
+    d._service_line("2026-11-29 21:59:16 [info] [jobs] [22] AlbumJob: succeeded: A - B")
+    d._service_line("2026-11-29 21:59:16 [error] [jobs] [22] AlbumJob: failed: A - B")
+    d._service_line("   at Soulseek.SoulseekClient.ConnectInternalAsync(String address)")
+    assert lines == [] and d._login_problem is None
+    d._service_line("2026-11-29 21:59:16 " + LOGIN_TIMEOUT_LINE)
+    assert d._login_problem == "failed" and len(lines) == 1

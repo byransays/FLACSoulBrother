@@ -96,6 +96,16 @@ by hand, from the **Help** menu.
 Enter your Soulseek username and password in the app. If you don't have an
 account, any new username and password creates one on first login.
 
+The app logs in to Soulseek once per run and stays logged in: it starts
+sockseek's background service (`sockseek daemon`, listening only on this
+computer) and hands every search and download to it, rather than logging in
+again for each album. The service is stopped when the run ends or pauses. If
+the Soulseek server doesn't answer the login, the app waits 30 seconds, then 2
+minutes, then 5 minutes before trying again, and then stops the run with a
+message. Progress is saved, and the album it was on is tried again next run. A
+server that keeps ignoring logins is often limiting your IP address for a while;
+waiting, or connecting from another network, usually fixes it.
+
 To publish a new release, go to **Actions > Build desktop app > Run workflow**,
 enter a tag such as `v0.3.0` under "release_tag", and click **Run workflow**.
 (Pushing a `v*` tag works too.) GitHub Actions builds all four downloads and
