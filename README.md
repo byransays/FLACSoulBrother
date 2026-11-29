@@ -77,7 +77,7 @@ you'll be asked for:
 ```
 python -m flacsoulupgrade --cli
 python -m flacsoulupgrade ~/Music --root -o ~/FLAC -b 20 -t 80 --no-skip-log
-python -m flacsoulupgrade "~/Music/Artist/Album" --single -o ~/FLAC -b 1
+python -m flacsoulupgrade ~/Music/Artist/Album --single -o ~/FLAC -b 1
 ```
 
 Run `python -m flacsoulupgrade --help` to see every option.
