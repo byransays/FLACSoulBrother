@@ -12,7 +12,7 @@ from flacsoulupgrade import __version__, settings_store
 from flacsoulupgrade.library import resolve_folder, resolve_output_folder
 from flacsoulupgrade.soulseek import bundled_dir, bundled_executable
 from flacsoulupgrade.workflow import (
-    DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, make_downloader,
+    BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, make_downloader,
 )
 
 
@@ -41,7 +41,7 @@ class App:
         self.library = tk.StringVar()
         self.mode = tk.StringVar(value="root")
         self.output = tk.StringVar()
-        self.batch_size = tk.StringVar(value="10")
+        self.batch_size = tk.StringVar(value=str(DEFAULT_BATCH))
         self.threshold = tk.StringVar(value=f"{DEFAULT_THRESHOLD}%")
         self.write_log = tk.BooleanVar(value=True)
         self.sockseek = tk.StringVar()
@@ -74,7 +74,10 @@ class App:
                                "Choose where to save the FLAC downloads")
 
         ttk.Label(frame, text="Albums per batch").grid(row=row, column=0, sticky="w", pady=3)
-        self.batch_box = ttk.Spinbox(frame, from_=1, to=10000, textvariable=self.batch_size, width=8)
+        self.batch_box = ttk.Combobox(
+            frame, textvariable=self.batch_size, state="readonly", width=6,
+            values=[str(n) for n in BATCH_CHOICES],
+        )
         self.batch_box.grid(row=row, column=1, sticky="w")
         row += 1
 
@@ -189,10 +192,10 @@ class App:
 
     def _set_running(self, running):
         state = "disabled" if running else "normal"
-        for w in (self.scan_button, self.start_button, self.batch_box, self.log_check,
-                  *self.mode_buttons):
+        for w in (self.scan_button, self.start_button, self.log_check, *self.mode_buttons):
             w.configure(state=state)
-        self.threshold_box.configure(state="disabled" if running else "readonly")
+        for box in (self.batch_box, self.threshold_box):
+            box.configure(state="disabled" if running else "readonly")
         self.stop_button.configure(state="normal" if running else "disabled")
         if not running:
             self.continue_button.configure(state="disabled")
@@ -201,8 +204,8 @@ class App:
         library = resolve_folder(self.library.get())
         output = resolve_output_folder(self.output.get(), library)
         size = self.batch_size.get().strip()
-        if not size.isdigit() or int(size) < 1:
-            raise ValueError("Albums per batch must be a whole number, 1 or more.")
+        if not size.isdigit() or int(size) not in BATCH_CHOICES:
+            raise ValueError("Pick how many albums per batch from the list.")
         return Settings(
             library=library,
             output=output,
@@ -279,6 +282,8 @@ class App:
         saved = settings_store.load(self.settings_file)
         for name in SAVED_FIELDS:
             if name in saved:
+                if name == "batch_size" and str(saved[name]) not in map(str, BATCH_CHOICES):
+                    continue  # older versions allowed any number
                 try:
                     getattr(self, name).set(saved[name])
                 except tk.TclError:

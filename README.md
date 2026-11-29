@@ -93,7 +93,8 @@ This opens the app window. In the window:
 1. Choose the **mp3 folder**, and pick **Root folder** or **Single album
    folder**. Then choose an **output folder**, which can't be inside the mp3
    folder.
-2. Set **Albums per batch**, which is how many albums to process before pausing.
+2. Pick **Albums per batch** from the dropdown (50 to 1000 in steps of 50,
+   default 50). This is how many albums to process before pausing.
 3. Pick the **Match threshold** from the dropdown (10% to 100%, default 70%).
 4. Tick or untick **Write skipped albums to "skipped files.log"**.
 5. Click **Start**. After each batch, the run pauses until you click
@@ -109,8 +110,8 @@ you'll be asked for:
 
 ```
 python -m flacsoulupgrade --cli
-python -m flacsoulupgrade ~/Music --root -o ~/FLAC -b 20 -t 80 --no-skip-log
-python -m flacsoulupgrade ~/Music/Artist/Album --single -o ~/FLAC -b 1
+python -m flacsoulupgrade ~/Music --root -o ~/FLAC -b 100 -t 80 --no-skip-log
+python -m flacsoulupgrade ~/Music/Artist/Album --single -o ~/FLAC -b 50
 ```
 
 Run `python -m flacsoulupgrade --help` to see every option.

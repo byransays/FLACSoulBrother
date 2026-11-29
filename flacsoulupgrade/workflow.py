@@ -20,6 +20,8 @@ from flacsoulupgrade.soulseek import (
     SockseekDownloader, album_dir, describe_quality, find_executable, list_flacs, safe_name,
 )
 
+BATCH_CHOICES = list(range(50, 1001, 50))  # albums per batch dropdown: 50 to 1000
+DEFAULT_BATCH = 50
 THRESHOLD_CHOICES = list(range(10, 101, 10))  # the match threshold dropdown: 10% to 100%
 DEFAULT_THRESHOLD = 70
 SKIP_LOG = "skipped files.log"

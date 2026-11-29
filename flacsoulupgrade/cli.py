@@ -6,7 +6,7 @@ import sys
 
 from flacsoulupgrade.library import resolve_folder, resolve_output_folder
 from flacsoulupgrade.workflow import (
-    DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, check_threshold,
+    BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, check_threshold,
     make_downloader,
 )
 
@@ -21,8 +21,10 @@ def ask_until_valid(prompt, convert, input_fn):
 
 def parse_batch_size(raw: str) -> int:
     raw = str(raw).strip()
-    if not raw.isdigit() or int(raw) < 1:
-        raise ValueError("Enter a whole number of album folders, 1 or more.")
+    if raw == "":
+        return DEFAULT_BATCH
+    if not raw.isdigit() or int(raw) not in BATCH_CHOICES:
+        raise ValueError("Pick 50, 100, 150, ... up to 1000 albums.")
     return int(raw)
 
 
@@ -71,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="the folder is one album")
     p.add_argument("--cli", action="store_true", help="run in the terminal instead of a window")
     p.add_argument("-o", "--output", help="folder for the FLAC downloads, progress file and log")
-    p.add_argument("-b", "--batch-size", help="album folders to process before pausing")
+    p.add_argument("-b", "--batch-size", help="albums to process before pausing: 50, 100, ... 1000 (default 50)")
     p.add_argument(
         "-t", "--threshold", type=parse_threshold, metavar="PERCENT",
         help=f"minimum match score to keep a download: 10, 20, ... 100 (default {DEFAULT_THRESHOLD})",
@@ -126,7 +128,8 @@ def run_cli(args, input_fn, downloader) -> int:
 
     s = run.settings
     s.batch_size = parse_batch_size(args.batch_size) if args.batch_size else ask_until_valid(
-        "How many album folders to process before pausing? ", parse_batch_size, input_fn)
+        f"Albums to process before pausing: 50, 100, ... 1000 (Enter for {DEFAULT_BATCH}): ",
+        parse_batch_size, input_fn)
     s.threshold = args.threshold if args.threshold is not None else ask_until_valid(
         f"Match threshold, one of {', '.join(map(str, THRESHOLD_CHOICES))} "
         f"(Enter for {DEFAULT_THRESHOLD}): ", parse_threshold, input_fn)
