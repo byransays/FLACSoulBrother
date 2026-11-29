@@ -219,14 +219,14 @@ def unpack(archive: Path, into: Path) -> None:
     into.mkdir(parents=True, exist_ok=True)
     name = archive.name.lower()
     if name.endswith(".zip"):
-        if sys.platform == "darwin" and shutil.which("ditto"):
-            subprocess.run(["ditto", "-x", "-k", str(archive), str(into)], check=True,
-                           stdin=subprocess.DEVNULL, capture_output=True)
-        else:
-            with zipfile.ZipFile(archive) as z:
-                for member in z.namelist():
-                    _check_inside(into, member)
+        with zipfile.ZipFile(archive) as z:
+            for member in z.namelist():  # checked before either way of unpacking
+                _check_inside(into, member)
+            if not (sys.platform == "darwin" and shutil.which("ditto")):
                 z.extractall(into)
+                return
+        subprocess.run(["ditto", "-x", "-k", str(archive), str(into)], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True)
     elif name.endswith((".tar.gz", ".tgz")):
         with tarfile.open(archive) as t:
             for member in t.getmembers():
