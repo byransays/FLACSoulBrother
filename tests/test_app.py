@@ -145,6 +145,7 @@ def test_new_albums_added_on_rescan(library, tmp_path):
 
 def test_missing_sockseek_is_explained(library, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr("flacsoulupgrade.soulseek.bundled_executable", lambda: None)
     assert main([str(library), "--root", "-o", str(tmp_path / "out"), "-b", "1"]) == 1
     assert "sockseek" in capsys.readouterr().err
 
@@ -229,3 +230,28 @@ def test_cli_asks_single_or_root(library, tmp_path):
     assert main(["--cli", "--scan-only"], input_fn=lambda _p: next(answers)) == 0
     rows = read_progress(tmp_path / "out")
     assert list(rows) == ["Third"]
+
+
+def test_login_is_passed_to_sockseek(tmp_path):
+    cmd = SockseekDownloader("sockseek", "", username="me", password="pw").command("A", "B", tmp_path)
+    assert cmd[-4:] == ["--user", "me", "--pass", "pw"]
+    assert "--user" not in SockseekDownloader("sockseek").command("A", "B", tmp_path)
+
+
+def test_bundled_sockseek_is_preferred(tmp_path, monkeypatch):
+    import sys
+    from flacsoulupgrade import soulseek
+    exe = tmp_path / "vendor" / "sockseek" / ("sockseek.exe" if sys.platform == "win32" else "sockseek")
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert soulseek.find_executable() == str(exe)
+
+
+def test_settings_store_keeps_password_only_when_asked(tmp_path):
+    from flacsoulupgrade import settings_store
+    path = tmp_path / "s.json"
+    settings_store.save({"username": "me", "password": "pw", "remember_password": False}, path)
+    assert settings_store.load(path) == {"username": "me", "remember_password": False}
+    settings_store.save({"username": "me", "password": "pw", "remember_password": True}, path)
+    assert settings_store.load(path)["password"] == "pw"

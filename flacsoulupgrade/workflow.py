@@ -42,15 +42,18 @@ def check_threshold(value: int) -> int:
     return value
 
 
-def make_downloader(sockseek: Optional[str] = None, extra_args: str = "", on_output=None):
+def make_downloader(sockseek: Optional[str] = None, extra_args: str = "", on_output=None,
+                    username: str = "", password: str = ""):
     exe = find_executable(sockseek)
     if not exe:
         raise ValueError(
-            "Couldn't find the sockseek program (formerly sldl). Install it from "
+            "Couldn't find the sockseek program (formerly sldl). The desktop app "
+            "includes it; when running from source, run packaging/fetch_sockseek.py, "
+            "or install it from "
             "https://github.com/fiso64/sockseek/releases and put it on your PATH, "
             "or give its location."
         )
-    return SockseekDownloader(exe, extra_args, on_output)
+    return SockseekDownloader(exe, extra_args, on_output, username, password)
 
 
 class Run:

@@ -1,15 +1,16 @@
 """Download albums as FLAC with the sockseek command line app (formerly sldl).
 
-sockseek: https://github.com/fiso64/sockseek
-Put your Soulseek username and password in its config file
-(``~/.config/sockseek/sockseek.conf``) or pass them with ``--user``/``--pass``
-through ``--sockseek-args``.
+sockseek: https://github.com/fiso64/sockseek (AGPL-3.0)
+The packaged desktop app ships its own copy in ``vendor/sockseek``. Otherwise
+it is looked for on your PATH. The Soulseek login comes from the app's login
+fields, or from sockseek's own config file (``~/.config/sockseek/sockseek.conf``).
 """
 
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -23,9 +24,25 @@ class Result:
     error: str = ""
 
 
+def bundled_dir() -> Path:
+    """Where the bundled sockseek lives: inside the packaged app, or in the
+    source checkout after running packaging/fetch_sockseek.py."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return base / "vendor" / "sockseek"
+
+
+def bundled_executable() -> Optional[str]:
+    exe = bundled_dir() / ("sockseek.exe" if sys.platform == "win32" else "sockseek")
+    return str(exe) if exe.is_file() else None
+
+
 def find_executable(explicit: Optional[str] = None) -> Optional[str]:
+    """An explicit path wins, then the bundled copy, then sockseek/sldl on PATH."""
     if explicit:
         return shutil.which(explicit) or (explicit if Path(explicit).is_file() else None)
+    bundled = bundled_executable()
+    if bundled:
+        return bundled
     for name in CANDIDATES:
         found = shutil.which(name)
         if found:
@@ -50,9 +67,12 @@ def list_flacs(folder: Path) -> List[Path]:
 
 
 class SockseekDownloader:
-    def __init__(self, executable: str, extra_args: str = "", on_output=None):
+    def __init__(self, executable: str, extra_args: str = "", on_output=None,
+                 username: str = "", password: str = ""):
         self.executable = executable
         self.extra_args = shlex.split(extra_args)
+        self.username = username
+        self.password = password
         self.on_output = on_output  # if set, sockseek's output lines go here, not the terminal
 
     def command(self, artist: str, album: str, target: Path) -> List[str]:
@@ -65,6 +85,8 @@ class SockseekDownloader:
         ]
         if Path(self.executable).stem.lower() == "sldl":
             cmd.append("-a")  # sldl 2.x needs album mode turned on; sockseek 3 defaults to it
+        if self.username and self.password:
+            cmd += ["--user", self.username, "--pass", self.password]
         return cmd + self.extra_args
 
     def download(self, artist: str, album: str, target: Path) -> Result:
