@@ -1,0 +1,16 @@
+[project]
+name = "flacsoulupgrade"
+version = "0.1.0"
+description = "Upgrade an mp3 library to FLAC using Soulseek."
+requires-python = ">=3.9"
+dependencies = ["mutagen>=1.45"]
+
+[project.scripts]
+flacsoulupgrade = "flacsoulupgrade.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["flacsoulupgrade"]
