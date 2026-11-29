@@ -46,6 +46,13 @@ jobs:
       - name: Download sockseek (checksum-verified)
         run: python packaging/fetch_sockseek.py --platform ${{ matrix.platform }}
 
+      - name: Stamp the release version
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        shell: bash
+        env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: printf '%s\n' "$TAG" > packaging/BUILD_VERSION
+
       - name: Build app
         run: pyinstaller --noconfirm packaging/flacsoulbrother.spec
 

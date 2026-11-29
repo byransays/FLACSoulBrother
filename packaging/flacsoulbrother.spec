@@ -12,6 +12,11 @@ if not (VENDOR / exe_name).is_file():
 
 APP = "FLAC Soul Brother"
 
+# Release builds are stamped with their tag so the app knows its version for
+# update checks; the workflow writes packaging/BUILD_VERSION before building.
+BUILD_VERSION = ROOT / "packaging" / "BUILD_VERSION"
+extra_datas = [(str(BUILD_VERSION), ".")] if BUILD_VERSION.is_file() else []
+
 a = Analysis(
     [str(ROOT / "packaging" / "launch.py")],
     pathex=[str(ROOT)],
@@ -21,8 +26,8 @@ a = Analysis(
         (str(VENDOR / "VERSION"), "vendor/sockseek"),
         (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
         (str(ROOT / "assets" / "icon.png"), "assets"),
-    ],
-    hiddenimports=["mutagen.easyid3", "mutagen.mp3", "mutagen.flac"],
+    ] + extra_datas,
+    hiddenimports=["mutagen.easyid3", "mutagen.mp3", "mutagen.flac", "certifi"],
 )
 pyz = PYZ(a.pure)
 exe = EXE(

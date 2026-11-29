@@ -521,3 +521,56 @@ def test_retry_rejects_a_file_that_is_not_a_skipped_log(tmp_path):
     bad.write_text("hello\n")
     assert main(["--retry-skipped", str(bad), "-o", str(tmp_path / "out"), "-t", "50"],
                 downloader=FakeDownloader()) == 1
+
+
+# Update checks
+
+
+def fake_release(tag="v9.1.0", draft=False):
+    names = ["windows-x64.zip", "macos-arm64.zip", "macos-x64.zip", "linux-x64.tar.gz"]
+    return {
+        "tag_name": tag, "draft": draft, "prerelease": False,
+        "html_url": f"https://github.com/x/y/releases/tag/{tag}",
+        "assets": [{"name": f"FLAC-Soul-Brother-{n}", "size": 5,
+                    "browser_download_url": f"https://example.invalid/{n}"} for n in names]
+        + [{"name": "sockseek-3.0.6-source.tar.gz", "browser_download_url": "x"}],
+    }
+
+
+def test_versions_compare_numerically():
+    from flacsoulbrother.updater import is_newer, parse_version
+    assert parse_version("v0.10.2") == (0, 10, 2)
+    assert is_newer("v0.10.0", "0.9.9") and is_newer("v1.0", "0.9")
+    assert not is_newer("v0.3.2", "0.3.2") and not is_newer("v0.3", "0.3.0")
+    assert not is_newer("nonsense", "0.3.2")
+
+
+def test_update_picks_the_build_for_this_computer():
+    from flacsoulbrother.updater import check_for_update, platform_name
+    assert platform_name("Windows", "AMD64") == "windows-x64"
+    assert platform_name("Darwin", "arm64") == "macos-arm64"
+    assert platform_name("Darwin", "x86_64") == "macos-x64"
+    assert platform_name("Linux", "x86_64") == "linux-x64"
+    update = check_for_update("0.4.0", fetch=fake_release, name="macos-arm64")
+    assert update.version == "9.1.0" and update.asset_name == "FLAC-Soul-Brother-macos-arm64.zip"
+    assert check_for_update("9.1.0", fetch=fake_release) is None
+    assert check_for_update("0.4.0", fetch=lambda: fake_release(draft=True)) is None
+
+    def offline():
+        raise OSError("no network")
+    assert check_for_update("0.4.0", fetch=offline) is None
+
+
+def test_update_download_saves_the_file(tmp_path):
+    import io
+    from flacsoulbrother.updater import Update, download
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": "5"}
+
+    update = Update("9.1.0", "page", "FLAC-Soul-Brother-linux-x64.tar.gz", "https://example.invalid/f", 5)
+    seen = []
+    path = download(update, tmp_path, on_progress=lambda d, t: seen.append((d, t)),
+                    opener=lambda url, timeout: Response(b"hello"))
+    assert path.read_bytes() == b"hello" and path.name == update.asset_name
+    assert seen[-1] == (5, 5) and not list(tmp_path.glob("*.part"))
