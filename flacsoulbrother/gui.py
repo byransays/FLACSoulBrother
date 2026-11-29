@@ -14,13 +14,14 @@ from flacsoulbrother import progress as prog
 from flacsoulbrother.library import resolve_folder, resolve_output_folder
 from flacsoulbrother.soulseek import bundled_dir, bundled_executable
 from flacsoulbrother.workflow import (
-    BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings,
+    BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, RETRY_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings,
     make_downloader,
 )
 
 APP_NAME = "FLAC Soul Brother"
 SAVED_FIELDS = ("library", "output", "mode", "batch_size", "threshold", "write_log",
-                "sockseek", "sockseek_args", "username", "password", "remember_password")
+                "sockseek", "sockseek_args", "username", "password", "remember_password",
+                "skip_file", "retry_threshold")
 
 # Colours taken from the icon: deep navy, dark blue cards, a brighter blue accent.
 BG = "#0b1430"
@@ -76,6 +77,8 @@ class App:
         self.username = tk.StringVar()
         self.password = tk.StringVar()
         self.remember_password = tk.BooleanVar(value=False)
+        self.skip_file = tk.StringVar()
+        self.retry_threshold = tk.StringVar(value=f"{RETRY_THRESHOLD}%")
         self.status = tk.StringVar(value="Choose your folders, then click Start.")
         self.current = tk.StringVar(value="")
         self.stats = {key: tk.StringVar(value="0") for key, _, _ in STAT_TILES}
@@ -101,10 +104,11 @@ class App:
         middle.columnconfigure(1, weight=3, uniform="mid")
         self._build_options(middle).grid(row=0, column=0, sticky="nsew", padx=(0, 7))
         self._build_login(middle).grid(row=0, column=1, sticky="nsew", padx=(7, 0))
-        self._build_advanced(outer).grid(row=3, column=0, sticky="ew", pady=(6, 0))
-        self._build_controls(outer).grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        self._build_progress(outer).grid(row=5, column=0, sticky="nsew", pady=(12, 0))
-        outer.rowconfigure(5, weight=1)
+        self._build_retry(outer).grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        self._build_advanced(outer).grid(row=4, column=0, sticky="ew", pady=(6, 0))
+        self._build_controls(outer).grid(row=5, column=0, sticky="ew", pady=(8, 0))
+        self._build_progress(outer).grid(row=6, column=0, sticky="nsew", pady=(12, 0))
+        outer.rowconfigure(6, weight=1)
 
         self.root.after(100, self._drain)
 
@@ -270,6 +274,34 @@ class App:
                   style="Muted.TLabel").grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
         return card
 
+    def _build_retry(self, parent):
+        card = ttk.Frame(parent, style="Card.TFrame", padding=(16, 10, 16, 12))
+        card.columnconfigure(2, weight=1)
+        ttk.Label(card, text="Retry skipped albums", style="CardTitle.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(card, text=f'Blank uses "{SKIP_LOG}" in the output folder',
+                  style="Muted.TLabel").grid(row=0, column=2, columnspan=5, sticky="e")
+        ttk.Label(card, text="Skipped log").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(card, textvariable=self.skip_file).grid(
+            row=1, column=1, columnspan=2, sticky="ew", padx=10, pady=(8, 0))
+        ttk.Button(card, text="Browse…", command=self._pick_skip_file).grid(
+            row=1, column=3, pady=(8, 0))
+        ttk.Label(card, text="Retry at").grid(row=1, column=4, sticky="w", padx=(14, 0), pady=(8, 0))
+        self.retry_box = ttk.Combobox(card, textvariable=self.retry_threshold, state="readonly",
+                                      width=6, values=[f"{t}%" for t in THRESHOLD_CHOICES])
+        self.retry_box.grid(row=1, column=5, sticky="w", padx=(8, 0), pady=(8, 0))
+        self.retry_button = ttk.Button(card, text="↻  Retry", command=self.start_retry)
+        self.retry_button.grid(row=1, column=6, sticky="e", padx=(10, 0), pady=(8, 0))
+        return card
+
+    def _pick_skip_file(self):
+        start = self.output.get().strip() or None
+        chosen = filedialog.askopenfilename(
+            title="Choose a skipped files log", initialdir=start,
+            filetypes=[("Skipped files log", "*.log"), ("All files", "*")])
+        if chosen:
+            self.skip_file.set(chosen)
+
     def _build_advanced(self, parent):
         wrap = ttk.Frame(parent, style="App.TFrame")
         wrap.columnconfigure(0, weight=1)
@@ -423,7 +455,7 @@ class App:
     def _post_stats(self):
         counts = self.run.counts() if self.run else {}
         self.post("stats", {
-            "done": counts.get(prog.DONE, 0),
+            "done": counts.get(prog.DONE, 0) + counts.get(prog.PARTIAL, 0),
             "skipped": counts.get(prog.SKIPPED, 0),
             "missing": counts.get(prog.NOT_FOUND, 0) + counts.get(prog.FAILED, 0),
             "left": counts.get(prog.PENDING, 0),
@@ -431,9 +463,10 @@ class App:
 
     def _set_running(self, running):
         state = "disabled" if running else "normal"
-        for w in (self.scan_button, self.start_button, self.log_check, *self.mode_buttons):
+        for w in (self.scan_button, self.start_button, self.retry_button, self.log_check,
+                  *self.mode_buttons):
             w.configure(state=state)
-        for box in (self.batch_box, self.threshold_box):
+        for box in (self.batch_box, self.threshold_box, self.retry_box):
             box.configure(state="disabled" if running else "readonly")
         self.stop_button.configure(state="normal" if running else "disabled")
         if not running:
@@ -456,9 +489,32 @@ class App:
             recursive=self.mode.get() == "root",
         )
 
-    def start(self, download: bool):
+    def read_retry_settings(self):
+        """Settings for retrying a skipped log: the mp3 folder isn't needed."""
+        output = resolve_output_folder(self.output.get(), None)
+        size = self.batch_size.get().strip()
+        if not size.isdigit() or int(size) not in BATCH_CHOICES:
+            raise ValueError("Pick how many albums per batch from the list.")
+        raw = self.skip_file.get().strip().strip("'\"")
+        skip_log = Path(raw).expanduser() if raw else output / SKIP_LOG
+        if not skip_log.is_file():
+            raise ValueError(f"Skipped files log not found: {skip_log}")
+        settings = Settings(
+            library=output, output=output, batch_size=int(size),
+            threshold=int(self.retry_threshold.get().rstrip("%")),
+            write_skip_log=self.write_log.get())
+        return settings, skip_log
+
+    def start_retry(self):
+        self.start(True, retry=True)
+
+    def start(self, download: bool, retry: bool = False):
         try:
-            settings = self.read_settings()
+            skip_log = None
+            if retry:
+                settings, skip_log = self.read_retry_settings()
+            else:
+                settings = self.read_settings()
             downloader = None
             if download:
                 if not (self.username.get().strip() and self.password.get()):
@@ -479,14 +535,19 @@ class App:
         self.continue_event.clear()
         self.bar.configure(value=0)
         self._set_running(True)
-        self.worker = threading.Thread(target=self._work, args=(settings, downloader), daemon=True)
+        self.worker = threading.Thread(target=self._work, args=(settings, downloader, skip_log),
+                                       daemon=True)
         self.worker.start()
 
-    def _work(self, settings, downloader):
+    def _work(self, settings, downloader, skip_log=None):
         try:
             self.run = run = Run(settings, log=lambda text: self.post("log", text))
-            self.post("status", "Scanning your mp3 folder…")
-            remaining = run.scan()
+            if skip_log:
+                self.post("status", "Reading the skipped albums…")
+                remaining = run.scan_skipped(skip_log)
+            else:
+                self.post("status", "Scanning your mp3 folder…")
+                remaining = run.scan()
             self._post_stats()
             if downloader is None or not remaining:
                 self.post("status", f"Scan finished. {len(remaining)} albums still to do.")
@@ -508,6 +569,8 @@ class App:
                 )
                 self.post("status", "Stopped. Progress is saved." if self.stop_requested
                           else "Finished.")
+            if skip_log:
+                run.prune_skip_log(skip_log)
             self.post("finished")
         except Exception as err:  # show any failure in the window rather than dying silently
             self.post("error", str(err))
@@ -572,7 +635,7 @@ class App:
 
 def launch() -> int:
     root = tk.Tk()
-    height = min(940, root.winfo_screenheight() - 80)
+    height = min(1000, root.winfo_screenheight() - 80)
     root.geometry(f"860x{height}")
     app = App(root)
     root.protocol("WM_DELETE_WINDOW", lambda: (app._save(), root.destroy()))

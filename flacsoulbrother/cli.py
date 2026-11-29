@@ -3,10 +3,11 @@ the terminal instead, asking each question in turn."""
 
 import argparse
 import sys
+from pathlib import Path
 
 from flacsoulbrother.library import resolve_folder, resolve_output_folder
 from flacsoulbrother.workflow import (
-    BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, check_threshold,
+    BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, RETRY_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, check_threshold,
     make_downloader,
 )
 
@@ -82,6 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--skip-log", action=argparse.BooleanOptionalAction, default=None,
         help=f'write skipped albums to "{SKIP_LOG}" in the output folder (on by default)',
     )
+    p.add_argument(
+        "--retry-skipped", nargs="?", const="", metavar="LOG",
+        help=f'retry only the albums in a "{SKIP_LOG}" (default: the one in the output '
+        "folder), usually with a lower --threshold. No mp3 folder is needed.",
+    )
     p.add_argument("--scan-only", action="store_true", help="build the album list only, download nothing")
     p.add_argument("--sockseek", help="path to the sockseek (or sldl) program, if not on your PATH")
     p.add_argument("--sockseek-args", default="",
@@ -106,6 +112,8 @@ def main(argv=None, input_fn=input, downloader=None) -> int:
 
 
 def run_cli(args, input_fn, downloader) -> int:
+    if args.retry_skipped is not None:
+        return retry_cli(args, input_fn, downloader)
     library = resolve_folder(args.folder) if args.folder else ask_until_valid(
         "Path to your mp3 folder (a single album, or a root folder of albums): ",
         resolve_folder, input_fn)
@@ -122,7 +130,32 @@ def run_cli(args, input_fn, downloader) -> int:
     remaining = run.scan()
     if args.scan_only or not remaining:
         return 0
+    return download_cli(run, remaining, args, input_fn, downloader)
 
+
+def retry_cli(args, input_fn, downloader) -> int:
+    """Retry the albums listed in a skipped files log, usually at a lower threshold."""
+    out_conv = lambda raw: resolve_output_folder(raw, None)
+    output = out_conv(args.output) if args.output else ask_until_valid(
+        "Path to the output folder (where the FLACs and the progress list are): ",
+        out_conv, input_fn)
+    log = Path(args.retry_skipped.strip().strip("'\"")).expanduser() if args.retry_skipped.strip() \
+        else output / SKIP_LOG
+    threshold = args.threshold if args.threshold is not None else ask_until_valid(
+        f"Match threshold for the retry, one of {', '.join(map(str, THRESHOLD_CHOICES))} "
+        f"(Enter for {RETRY_THRESHOLD}): ",
+        lambda raw: parse_threshold(raw) if raw.strip() else RETRY_THRESHOLD, input_fn)
+    run = Run(Settings(output, output, batch_size=1, threshold=threshold))
+    remaining = run.scan_skipped(log)
+    if args.scan_only or not remaining:
+        run.prune_skip_log(log)
+        return 0
+    download_cli(run, remaining, args, input_fn, downloader, ask_threshold=False)
+    run.prune_skip_log(log)
+    return 0
+
+
+def download_cli(run, remaining, args, input_fn, downloader, ask_threshold=True) -> int:
     if downloader is None:
         downloader = make_downloader(args.sockseek, args.sockseek_args)
 
@@ -130,9 +163,10 @@ def run_cli(args, input_fn, downloader) -> int:
     s.batch_size = parse_batch_size(args.batch_size) if args.batch_size else ask_until_valid(
         f"Albums to process before pausing: 50, 100, ... 1000 (Enter for {DEFAULT_BATCH}): ",
         parse_batch_size, input_fn)
-    s.threshold = args.threshold if args.threshold is not None else ask_until_valid(
-        f"Match threshold, one of {', '.join(map(str, THRESHOLD_CHOICES))} "
-        f"(Enter for {DEFAULT_THRESHOLD}): ", parse_threshold, input_fn)
+    if ask_threshold:
+        s.threshold = args.threshold if args.threshold is not None else ask_until_valid(
+            f"Match threshold, one of {', '.join(map(str, THRESHOLD_CHOICES))} "
+            f"(Enter for {DEFAULT_THRESHOLD}): ", parse_threshold, input_fn)
     s.write_skip_log = args.skip_log if args.skip_log is not None else ask_until_valid(
         f'Log skipped albums to "{SKIP_LOG}"? [Y/n]: ', parse_yes_no, input_fn)
 

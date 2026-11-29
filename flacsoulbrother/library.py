@@ -34,15 +34,16 @@ def resolve_folder(raw: str) -> Path:
     return path.resolve()
 
 
-def resolve_output_folder(raw: str, library: Path) -> Path:
+def resolve_output_folder(raw: str, library: Optional[Path]) -> Path:
     """Resolve the output folder, creating it if needed.
 
     Refuses the library itself or any folder inside it, so the originals are
-    never mixed with or overwritten by downloads.
+    never mixed with or overwritten by downloads. ``library`` is None when
+    retrying skipped albums, which doesn't need the mp3 folder.
     """
     path = _clean_path(raw).resolve()
-    library = library.resolve()
-    if path == library or library in path.parents:
+    library = library.resolve() if library else None
+    if library and (path == library or library in path.parents):
         raise ValueError(
             "The output folder can't be the mp3 library or inside it. "
             "Pick a separate folder so the originals stay untouched."

@@ -25,8 +25,10 @@ BATCH_CHOICES = list(range(50, 1001, 50))  # albums per batch dropdown: 50 to 10
 DEFAULT_BATCH = 50
 THRESHOLD_CHOICES = list(range(10, 101, 10))  # the match threshold dropdown: 10% to 100%
 DEFAULT_THRESHOLD = 70
+RETRY_THRESHOLD = 50  # default when retrying skipped albums: a step or two lower
 SKIP_LOG = "skipped files.log"
 STAGING = ".incoming"
+SOURCE_PREFIX = "source: "  # the last column of each "skipped files.log" line
 
 
 @dataclass
@@ -73,6 +75,44 @@ def album_root(staging: Path, flacs: List[Path]) -> Path:
     return common
 
 
+def read_skip_log(path: Path) -> List[str]:
+    """The album folders listed in a "skipped files.log", oldest first, each once."""
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"Skipped files log not found: {path}")
+    keys = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for column in line.split("\t"):
+            if column.startswith(SOURCE_PREFIX):
+                key = column[len(SOURCE_PREFIX):].strip()
+                if key and key not in keys:
+                    keys.append(key)
+    if not keys:
+        raise ValueError(f"No skipped albums found in {path.name}. Pick the "
+                         f'"{SKIP_LOG}" file from your output folder.')
+    return keys
+
+
+def prune_skip_log(path: Path, upgraded: set) -> int:
+    """Drop the lines for albums that have since been upgraded. Returns how many."""
+    path = Path(path)
+    if not upgraded or not path.is_file():
+        return 0
+    kept, dropped = [], 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
+        source = next((c[len(SOURCE_PREFIX):].strip() for c in line.split("\t")
+                       if c.startswith(SOURCE_PREFIX)), None)
+        if source in upgraded:
+            dropped += 1
+        else:
+            kept.append(line)
+    if dropped:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text("".join(kept), encoding="utf-8")
+        os.replace(tmp, path)
+    return dropped
+
+
 class Run:
     def __init__(self, settings: Settings, log: Callable[[str], None] = print):
         check_threshold(settings.threshold)
@@ -100,6 +140,35 @@ class Run:
         )
         return remaining
 
+    def scan_skipped(self, skip_log: Path) -> List[dict]:
+        """Load only the albums listed in a "skipped files.log", to retry them
+        (usually at a lower match threshold). Each album folder is read again
+        from its original place, so the mp3 folder setting isn't needed."""
+        s = self.settings
+        keys = read_skip_log(skip_log)
+        self.log(f"Reading {len(keys)} skipped album{'' if len(keys) == 1 else 's'} "
+                 f"from {skip_log} ...")
+        albums, gone = [], 0
+        for key in keys:
+            folder = Path(key)
+            found = [a for a in scan_albums(folder, recursive=True) if a.key == key] \
+                if folder.is_dir() else []
+            if found:
+                albums += found
+            else:
+                gone += 1
+                self.log(f"  Can't find the mp3s any more, not retried: {key}")
+        self.albums = {a.key: a for a in albums}
+        self.progress = prog.Progress.load(s.output)
+        self.progress.merge_scan(albums)
+        self.progress.save()
+        remaining = self.progress.remaining(self.albums.keys())
+        already = len(albums) - len(remaining)
+        self.log(f"{len(remaining)} to retry at a {s.threshold}% match threshold"
+                 + (f", {already} already upgraded" if already else "")
+                 + (f", {gone} missing" if gone else "") + ".")
+        return remaining
+
     def download_all(self, remaining: List[dict], downloader,
                      wait_to_continue: Callable[[int], bool],
                      should_stop: Callable[[], bool] = lambda: False,
@@ -124,6 +193,16 @@ class Run:
         self._cleanup_staging()
         counts = self.counts()
         self.log("\nSummary: " + ", ".join(f"{n} {st}" for st, n in sorted(counts.items())))
+
+    def prune_skip_log(self, skip_log: Path) -> int:
+        """Remove albums that were upgraded (fully or partly) from a skipped log."""
+        upgraded = {key for key, row in self.progress.rows.items()
+                    if key in self.albums and row["status"] in (prog.DONE, prog.PARTIAL)}
+        dropped = prune_skip_log(skip_log, upgraded)
+        if dropped:
+            self.log(f"Removed {dropped} upgraded album{'' if dropped == 1 else 's'} "
+                     f"from {Path(skip_log).name}.")
+        return dropped
 
     def counts(self) -> Dict[str, int]:
         """Status counts for the albums in the folder being upgraded right now."""
@@ -218,7 +297,9 @@ class Run:
             f"{row['album_artist']} - {row['album']}\t"
             f"{flac_count} FLAC vs {row['mp3_tracks']} mp3\tsource: {row['source_folder']}\n"
         )
-        with (self.settings.output / SKIP_LOG).open("a", encoding="utf-8") as f:
+        path = self.settings.output / SKIP_LOG
+        prune_skip_log(path, {row["source_folder"]})  # one line per album: the latest try
+        with path.open("a", encoding="utf-8") as f:
             f.write(line)
 
     def _cleanup_staging(self) -> None:

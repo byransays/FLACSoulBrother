@@ -481,3 +481,43 @@ def test_song_mode_command(tmp_path):
     assert "--song" in cmd and "-a" not in cmd
     old = SockseekDownloader("/bin/sldl").command("A", "Title", tmp_path, song=True)
     assert "--song" not in old and "-a" not in old
+
+
+# Retrying skipped albums
+
+
+def test_skipped_albums_can_be_retried_at_a_lower_threshold(library, tmp_path):
+    out = tmp_path / "out"
+    # "Third" only offers 1 of 2 songs... and a wrong extra, so it scores low
+    fake = FakeDownloader(tracks={"Third": ["01 Song", "Bonus", "Extra", "Live"]})
+    assert main([str(library), "--root", "-o", str(out), "-b", "50", "-t", "100", "--skip-log"],
+                downloader=fake) == 0
+    log = out / "skipped files.log"
+    from flacsoulbrother.workflow import read_skip_log
+    skipped = read_skip_log(log)
+    assert skipped == [(library / "Artist B" / "Third").resolve().as_posix()]
+
+    fake.calls.clear()
+    assert main(["--retry-skipped", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=fake) == 0
+    assert fake.calls == [("Artist B", "Third")]  # only the skipped album, no mp3 folder needed
+    assert read_progress(out)["Third"]["status"] in ("done", "partial")
+    assert log.read_text() == ""  # upgraded albums are taken out of the log
+
+
+def test_retry_skips_again_keeps_one_line_per_album(library, tmp_path):
+    out = tmp_path / "out"
+    fake = FakeDownloader(tracks={"Third": ["Nope", "Wrong", "Other", "Live"]})
+    args = ["-o", str(out), "-b", "50", "-t", "100", "--skip-log"]
+    assert main([str(library), "--root", *args], downloader=fake) == 0
+    assert main(["--retry-skipped", str(out / "skipped files.log"), *args], downloader=fake) == 0
+    lines = (out / "skipped files.log").read_text().splitlines()
+    assert len(lines) == 1 and "Third" in lines[0]
+    assert read_progress(out)["Third"]["status"] == "skipped_low_match"
+
+
+def test_retry_rejects_a_file_that_is_not_a_skipped_log(tmp_path):
+    bad = tmp_path / "notes.log"
+    bad.write_text("hello\n")
+    assert main(["--retry-skipped", str(bad), "-o", str(tmp_path / "out"), "-t", "50"],
+                downloader=FakeDownloader()) == 1
