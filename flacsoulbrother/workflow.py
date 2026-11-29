@@ -13,10 +13,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from flacsoulupgrade import progress as prog
-from flacsoulupgrade.library import Album, scan_albums
-from flacsoulupgrade.matching import score_album, track_title
-from flacsoulupgrade.soulseek import (
+from flacsoulbrother import progress as prog
+from flacsoulbrother.library import Album, scan_albums
+from flacsoulbrother.matching import score_album, track_title
+from flacsoulbrother.soulseek import (
     SockseekDownloader, album_dir, describe_quality, find_executable, list_flacs, safe_name,
 )
 

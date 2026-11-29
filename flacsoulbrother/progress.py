@@ -1,6 +1,6 @@
 """The progress file: one row per album, saved after every album.
 
-It lives in the output folder as ``flacsoulupgrade-progress.csv`` so it can be
+It lives in the output folder as ``flacsoulbrother-progress.csv`` so it can be
 opened in a spreadsheet. On the next run, albums marked ``done`` are skipped and
 everything else (not found, failed, or skipped for a low match score) is
 tried again, so nothing is missed.
@@ -12,9 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List
 
-from flacsoulupgrade.library import Album
+from flacsoulbrother.library import Album
 
-FILENAME = "flacsoulupgrade-progress.csv"
+FILENAME = "flacsoulbrother-progress.csv"
+OLD_FILENAMES = ("flacsoulupgrade-progress.csv",)  # from before the rename
 FIELDS = [
     "status",
     "album_artist",
@@ -44,6 +45,11 @@ class Progress:
     @classmethod
     def load(cls, output: Path) -> "Progress":
         path = output / FILENAME
+        if not path.exists():
+            for old in OLD_FILENAMES:
+                if (output / old).exists():
+                    (output / old).rename(path)  # keep progress from before the rename
+                    break
         rows = {}
         if path.exists():
             with path.open(newline="", encoding="utf-8") as f:

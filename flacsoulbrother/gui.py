@@ -2,16 +2,17 @@
 start. After each batch the run pauses until you click Continue."""
 
 import queue
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from flacsoulupgrade import __version__, settings_store
-from flacsoulupgrade.library import resolve_folder, resolve_output_folder
-from flacsoulupgrade.soulseek import bundled_dir, bundled_executable
-from flacsoulupgrade.workflow import (
+from flacsoulbrother import __version__, settings_store
+from flacsoulbrother.library import resolve_folder, resolve_output_folder
+from flacsoulbrother.soulseek import bundled_dir, bundled_executable
+from flacsoulbrother.workflow import (
     BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, make_downloader,
 )
 
@@ -30,7 +31,8 @@ class App:
         self.stop_requested = False
         self.worker = None
 
-        root.title("FLAC Soul Upgrade")
+        root.title("FLAC Soul Brother")
+        self._set_window_icon()
         root.minsize(640, 480)
         frame = ttk.Frame(root, padding=12)
         frame.grid(sticky="nsew")
@@ -185,7 +187,7 @@ class App:
                 elif kind == "error":
                     self._set_running(False)
                     self.status.set(value)
-                    messagebox.showerror("FLAC Soul Upgrade", value)
+                    messagebox.showerror("FLAC Soul Brother", value)
         except queue.Empty:
             pass
         self.root.after(100, self._drain)
@@ -222,7 +224,7 @@ class App:
             if download:
                 if not (self.username.get().strip() and self.password.get()):
                     if not messagebox.askyesno(
-                        "FLAC Soul Upgrade",
+                        "FLAC Soul Brother",
                         "No Soulseek username and password entered. Continue anyway? "
                         "(Only works if sockseek already has a login in its config file.)"):
                         return
@@ -231,7 +233,7 @@ class App:
                     lambda line: self.post("log", line),
                     self.username.get().strip(), self.password.get())
         except ValueError as err:
-            messagebox.showerror("FLAC Soul Upgrade", str(err))
+            messagebox.showerror("FLAC Soul Brother", str(err))
             return
         self._save()
         self.stop_requested = False
@@ -278,6 +280,16 @@ class App:
         self.status.set("Stopping after the current album...")
         self.continue_event.set()  # release a paused run so it can stop
 
+    def _set_window_icon(self):
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        icon = base / "assets" / "icon.png"
+        if icon.exists():
+            try:
+                self._icon = tk.PhotoImage(file=str(icon)).subsample(8)  # 1024 -> 128 px
+                self.root.iconphoto(True, self._icon)
+            except tk.TclError:
+                pass  # an icon is nice to have, never worth failing over
+
     def _load_saved(self):
         saved = settings_store.load(self.settings_file)
         for name in SAVED_FIELDS:
@@ -300,8 +312,8 @@ class App:
         sockseek = (version_file.read_text().strip() if version_file.exists()
                     else "sockseek is not bundled in this copy.")
         messagebox.showinfo(
-            "About FLAC Soul Upgrade",
-            f"FLAC Soul Upgrade {__version__}\n\n"
+            "About FLAC Soul Brother",
+            f"FLAC Soul Brother {__version__}\n\n"
             "Includes sockseek by fiso64, used unmodified to search and download "
             "from Soulseek. sockseek is licensed under the GNU AGPL v3; its license "
             "is in the vendor/sockseek folder of this app, and its source code is at "

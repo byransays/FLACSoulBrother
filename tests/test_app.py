@@ -2,15 +2,15 @@ import csv
 
 import pytest
 
-from flacsoulupgrade import progress as prog
-from flacsoulupgrade.cli import main
-from flacsoulupgrade.library import (
+from flacsoulbrother import progress as prog
+from flacsoulbrother.cli import main
+from flacsoulbrother.library import (
     find_mp3s,
     resolve_folder,
     resolve_output_folder,
     scan_albums,
 )
-from flacsoulupgrade.soulseek import Result, SockseekDownloader, album_dir
+from flacsoulbrother.soulseek import Result, SockseekDownloader, album_dir
 
 
 @pytest.fixture
@@ -140,7 +140,7 @@ def test_run_downloads_pauses_and_resumes(library, tmp_path, capsys):
 
 
 def test_batch_size_choices():
-    from flacsoulupgrade.cli import parse_batch_size
+    from flacsoulbrother.cli import parse_batch_size
     assert parse_batch_size("") == 50
     assert parse_batch_size("1000") == 1000
     for bad in ["0", "10", "75", "1050", "x"]:
@@ -160,13 +160,13 @@ def test_new_albums_added_on_rescan(library, tmp_path):
 
 def test_missing_sockseek_is_explained(library, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("PATH", "")
-    monkeypatch.setattr("flacsoulupgrade.soulseek.bundled_executable", lambda: None)
+    monkeypatch.setattr("flacsoulbrother.soulseek.bundled_executable", lambda: None)
     assert main([str(library), "--root", "-o", str(tmp_path / "out"), "-b", "50"]) == 1
     assert "sockseek" in capsys.readouterr().err
 
 
 def test_sockseek_command(tmp_path):
-    from flacsoulupgrade.soulseek import HIGHEST_QUALITY_PREFS
+    from flacsoulbrother.soulseek import HIGHEST_QUALITY_PREFS
     cmd = SockseekDownloader("sockseek", "--user me --pass secret").command("A", "B", tmp_path)
     assert cmd == ["sockseek", "A - B", "-p", str(tmp_path), "--format", "flac",
                    "--pref-format", "flac", *HIGHEST_QUALITY_PREFS,
@@ -204,7 +204,7 @@ def test_skip_log_can_be_turned_off(library, tmp_path):
 
 
 def test_threshold_must_be_a_10_percent_step(library, tmp_path, capsys):
-    from flacsoulupgrade.cli import parse_threshold
+    from flacsoulbrother.cli import parse_threshold
     assert parse_threshold("") == 70
     assert parse_threshold("80%") == 80
     for bad in ["0", "75", "110", "off"]:
@@ -214,7 +214,7 @@ def test_threshold_must_be_a_10_percent_step(library, tmp_path, capsys):
 
 def test_scoring():
     from pathlib import Path
-    from flacsoulupgrade.matching import score_album
+    from flacsoulbrother.matching import score_album
     good = [Path("/x/Artist - Album [FLAC]/01 - Intro.flac"), Path("/x/Artist - Album [FLAC]/02 - Song Two.flac")]
     assert score_album("Artist", "Album", ["Intro", "Song Two (Remastered)"], 2, good) >= 90
     bad = [Path("/x/Other Band - Live/01 Thing.flac")]
@@ -260,7 +260,7 @@ def test_login_is_passed_to_sockseek(tmp_path):
 
 def test_bundled_sockseek_is_preferred(tmp_path, monkeypatch):
     import sys
-    from flacsoulupgrade import soulseek
+    from flacsoulbrother import soulseek
     exe = tmp_path / "vendor" / "sockseek" / ("sockseek.exe" if sys.platform == "win32" else "sockseek")
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
@@ -269,7 +269,7 @@ def test_bundled_sockseek_is_preferred(tmp_path, monkeypatch):
 
 
 def test_settings_store_keeps_password_only_when_asked(tmp_path):
-    from flacsoulupgrade import settings_store
+    from flacsoulbrother import settings_store
     path = tmp_path / "s.json"
     settings_store.save({"username": "me", "password": "pw", "remember_password": False}, path)
     assert settings_store.load(path) == {"username": "me", "remember_password": False}
@@ -280,9 +280,36 @@ def test_settings_store_keeps_password_only_when_asked(tmp_path):
 def test_describe_quality_reports_best_file(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import mutagen.flac
-    from flacsoulupgrade.soulseek import describe_quality
+    from flacsoulbrother.soulseek import describe_quality
     infos = {"a.flac": (16, 44100), "b.flac": (24, 96000)}
     monkeypatch.setattr(mutagen.flac, "FLAC", lambda p: SimpleNamespace(
         info=SimpleNamespace(bits_per_sample=infos[p.name][0], sample_rate=infos[p.name][1])))
     assert describe_quality([tmp_path / "a.flac", tmp_path / "b.flac"]) == "24-bit/96kHz"
     assert describe_quality([]) == ""
+
+
+def test_progress_from_before_rename_is_kept(library, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "flacsoulupgrade-progress.csv").write_text(
+        "status,album_artist,album,source_folder\n"
+        f"done,Artist A,First,{(library / 'Artist A' / 'First').resolve().as_posix()}\n")
+    assert main([str(library), "--root", "-o", str(out), "--scan-only"]) == 0
+    assert not (out / "flacsoulupgrade-progress.csv").exists()
+    rows = read_progress(out)
+    assert rows["First"]["status"] == "done"
+    assert rows["Second"]["status"] == "pending"
+
+
+def test_settings_from_before_rename_are_loaded(tmp_path, monkeypatch):
+    import sys
+    from flacsoulbrother import settings_store
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    old = tmp_path / "flacsoulupgrade" / "settings.json"
+    old.parent.mkdir()
+    old.write_text('{"username": "me"}')
+    assert settings_store.load() == {"username": "me"}
+    settings_store.save({"username": "me2"})
+    assert (tmp_path / "flacsoulbrother" / "settings.json").exists()
+    assert settings_store.load() == {"username": "me2"}
