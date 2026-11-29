@@ -42,6 +42,10 @@ never changed. The FLAC copies are saved to a separate output folder.
    whole album. Songs that weren't found leave the album marked `partial`, and
    they're tried again on the next run.
 6. **Pauses after each batch** of albums until you click **Continue**.
+7. **Retries skipped albums at a lower threshold.** Import a `skipped files.log`
+   and pick a lower **Retry at** threshold, and only the albums in that log are
+   tried again. Albums that get upgraded are taken out of the log, and ones
+   that are skipped again keep a single, updated line.
 
 ## Download (desktop app)
 
@@ -114,6 +118,11 @@ This opens the app window. In the window:
 
 **Scan only** builds the album list without downloading anything.
 
+To retry the albums that were skipped for a low match, use **Retry skipped
+albums**: choose the `skipped files.log` (or leave it blank to use the one in
+the output folder), pick a lower threshold under **Retry at** (default 50%),
+and click **Retry**. The mp3 folder isn't needed for this.
+
 ### Terminal version
 
 Add `--cli` or any other option to run in the terminal. Anything you leave out,
@@ -123,6 +132,8 @@ you'll be asked for:
 python -m flacsoulbrother --cli
 python -m flacsoulbrother ~/Music --root -o ~/FLAC -b 100 -t 80 --no-skip-log
 python -m flacsoulbrother ~/Music/Artist/Album --single -o ~/FLAC -b 50
+python -m flacsoulbrother --retry-skipped -o ~/FLAC -t 50
+python -m flacsoulbrother --retry-skipped "~/FLAC/skipped files.log" -o ~/FLAC -t 40
 ```
 
 Run `python -m flacsoulbrother --help` to see every option.
