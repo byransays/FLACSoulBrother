@@ -45,7 +45,26 @@ def background(size):
     ImageDraw.Draw(glow).ellipse([size * 0.18, size * 0.2, size * 0.82, size * 0.75], fill=110)
     glow = glow.filter(ImageFilter.GaussianBlur(size * 0.1))
     grad = Image.composite(Image.new("RGB", (size, size), (60, 110, 200)), grad, glow)
+    # faint lighter-blue waves sweeping across
+    for y_mid, amp, thick, phase, alpha in ((0.70, 0.045, 0.075, 0.0, 70), (0.80, 0.04, 0.05, 1.3, 45)):
+        grad = Image.composite(Image.new("RGB", (size, size), (90, 150, 235)), grad,
+                               wave_mask(size, y_mid, amp, thick, phase, alpha))
     return grad
+
+
+def wave_mask(size, y_mid, amp, thick, phase, alpha):
+    """A soft band following one and a bit sine periods across the icon."""
+    top, bottom = [], []
+    for i in range(0, 201):
+        x = size * i / 200
+        y = size * (y_mid + amp * math.sin(2 * math.pi * 1.2 * i / 200 + phase))
+        # thicker in the middle, tapering at the edges
+        t = size * thick * (0.35 + 0.65 * math.sin(math.pi * i / 200))
+        top.append((x, y - t / 2))
+        bottom.append((x, y + t / 2))
+    m = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(m).polygon(top + bottom[::-1], fill=alpha)
+    return m.filter(ImageFilter.GaussianBlur(size * 0.01))
 
 
 def lens_mask(w, h):
