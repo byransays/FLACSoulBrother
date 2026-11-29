@@ -18,7 +18,8 @@ from flacsoulbrother import progress as prog
 from flacsoulbrother.library import DISC_FOLDER, Album, scan_albums
 from flacsoulbrother.matching import is_partial_album, match_tracks, score_album, track_info
 from flacsoulbrother.soulseek import (
-    Result, SockseekDownloader, album_dir, describe_quality, find_executable, list_flacs, safe_name,
+    DEFAULT_TIME_LIMIT, Result, SockseekDownloader, album_dir, describe_quality, find_executable,
+    list_flacs, safe_name,
 )
 
 BATCH_CHOICES = list(range(50, 1001, 50))  # albums per batch dropdown: 50 to 1000
@@ -48,7 +49,10 @@ def check_threshold(value: int) -> int:
 
 
 def make_downloader(sockseek: Optional[str] = None, extra_args: str = "", on_output=None,
-                    username: str = "", password: str = ""):
+                    username: str = "", password: str = "",
+                    time_limit_minutes: int = DEFAULT_TIME_LIMIT):
+    """``time_limit_minutes`` caps each sockseek run (one album, or one song of a
+    partial album); 0 means no limit."""
     exe = find_executable(sockseek)
     if not exe:
         raise ValueError(
@@ -58,7 +62,8 @@ def make_downloader(sockseek: Optional[str] = None, extra_args: str = "", on_out
             "https://github.com/fiso64/sockseek/releases and put it on your PATH, "
             "or give its location."
         )
-    return SockseekDownloader(exe, extra_args, on_output, username, password)
+    return SockseekDownloader(exe, extra_args, on_output, username, password,
+                              time_limit=time_limit_minutes * 60)
 
 
 def album_root(staging: Path, flacs: List[Path]) -> Path:
@@ -229,20 +234,33 @@ class Run:
         if per_song:
             self.log(f"  You have {len(mine)} song{'' if len(mine) == 1 else 's'} from this "
                      "album, fetching them one by one")
-            files, error = [], ""
+            files, error, cancelled = [], "", False
             for i, track in enumerate(mine, start=1):
                 got = downloader.download_track(artist, track.title, staging / f"song {i:02}")
+                if got.cancelled:
+                    cancelled = True
+                    break
                 files += got.files
                 error = error or got.error
-            result = Result(files, "" if files else (error or "no FLAC found"))
+            result = Result(files, "" if files else (error or "no FLAC found"),
+                            cancelled=cancelled)
         else:
             result = downloader.download(artist, album, staging)
 
+        if getattr(result, "cancelled", False):
+            # Stopped mid-download: leave the album as it was, to be done next run.
+            shutil.rmtree(staging, ignore_errors=True)
+            self.log("  Stopped while downloading; this album will be tried again next run.")
+            return
+
         if not result.files:
             shutil.rmtree(staging, ignore_errors=True)
-            status = prog.NOT_FOUND if result.error.startswith("no FLAC") else prog.FAILED
+            timed_out = getattr(result, "timed_out", False)
+            status = (prog.NOT_FOUND if timed_out or result.error.startswith("no FLAC")
+                      else prog.FAILED)
             self.progress.record(row, status, 0, result.error)
-            self.log(f"  Not upgraded: {result.error}")
+            self.log(f"  Not upgraded: {result.error}"
+                     + ("; will be tried again next run" if timed_out else ""))
             return
 
         titles = [t.title for t in mine]
