@@ -574,3 +574,21 @@ def test_update_download_saves_the_file(tmp_path):
                     opener=lambda url, timeout: Response(b"hello"))
     assert path.read_bytes() == b"hello" and path.name == update.asset_name
     assert seen[-1] == (5, 5) and not list(tmp_path.glob("*.part"))
+
+
+def test_refused_file_errors_are_collapsed(tmp_path):
+    import sys
+    script = tmp_path / "fake_sockseek.py"
+    noise = ("[error] [core] Unobserved task exception: System.AggregateException: "
+             "A Task's exception(s) were not observed. (File not shared.)")
+    script.write_text(
+        "print('Searching')\n"
+        + f"print({noise!r})\n" * 2
+        + "print('[error] [core] Login failed')\n"
+    )
+    lines = []
+    dl = SockseekDownloader(sys.executable, on_output=lines.append)
+    dl._run([sys.executable, str(script)])
+    assert not any("File not shared" in line for line in lines)
+    assert any("Login failed" in line for line in lines)
+    assert lines[-1].strip() == "(2 peer(s) refused a file; sockseek moved on to others)"

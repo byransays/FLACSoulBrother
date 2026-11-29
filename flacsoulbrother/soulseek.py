@@ -143,10 +143,22 @@ class SockseekDownloader:
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               stdin=subprocess.DEVNULL, text=True, errors="replace",
                               **hidden_window_kwargs()) as proc:
+            refused = 0
             for line in proc.stdout:
-                if line.strip():
+                if is_refused_file_noise(line):
+                    refused += 1  # a peer said no; sockseek tries the next one
+                elif line.strip():
                     self.on_output("    " + line.rstrip())
+            if refused:
+                self.on_output(f"    ({refused} peer(s) refused a file; sockseek moved on to others)")
             return proc.wait()
+
+
+def is_refused_file_noise(line: str) -> bool:
+    """sockseek logs a full "[error] Unobserved task exception" every time a peer
+    refuses a file. It's harmless (another peer is tried), so the app hides it and
+    shows one count instead. Any other error still gets through."""
+    return "Unobserved task exception" in line and "File not shared" in line
 
 
 def describe_quality(files: List[Path]) -> str:
