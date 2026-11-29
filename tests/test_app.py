@@ -989,8 +989,6 @@ def test_windows_helper_is_written_with_a_bom_and_started_hidden(tmp_path, monke
     class FakePopen:
         def __init__(self, cmd, **kw):
             calls.append((cmd, kw))
-            if kw["creationflags"] & 0x01000000:  # CREATE_BREAKAWAY_FROM_JOB refused
-                raise PermissionError("access denied")
 
     class FakeStartupInfo:
         dwFlags = 0
@@ -999,7 +997,7 @@ def test_windows_helper_is_written_with_a_bom_and_started_hidden(tmp_path, monke
     monkeypatch.setattr(updater.sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
     for name, value in [("CREATE_NO_WINDOW", 0x08000000), ("CREATE_NEW_PROCESS_GROUP", 0x200),
-                        ("CREATE_BREAKAWAY_FROM_JOB", 0x01000000), ("STARTF_USESHOWWINDOW", 1),
+                        ("STARTF_USESHOWWINDOW", 1),
                         ("SW_HIDE", 0), ("STARTUPINFO", FakeStartupInfo)]:
         monkeypatch.setattr(subprocess, name, value, raising=False)
     monkeypatch.setattr(updater, "log_path", lambda: tmp_path / "update.log")
@@ -1008,8 +1006,8 @@ def test_windows_helper_is_written_with_a_bom_and_started_hidden(tmp_path, monke
     p.staging.mkdir()
     updater.launch_helper(p)
     assert (p.staging / "apply-update.ps1").read_bytes().startswith(b"\xef\xbb\xbf")
-    assert len(calls) == 2  # retried without breaking away from the job
-    cmd, kw = calls[-1]
+    (cmd, kw), = calls
+    assert kw["cwd"] == str(tmp_path)  # outside the folder being replaced
     assert "-File" in cmd and "Hidden" in cmd
     assert kw["creationflags"] == 0x08000000 | 0x200  # a hidden console, not DETACHED_PROCESS
 

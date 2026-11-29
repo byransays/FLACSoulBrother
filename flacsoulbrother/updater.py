@@ -403,23 +403,18 @@ def launch_helper(prepared: Prepared, relaunch: bool = True) -> None:
     if windows:
         cmd = [_powershell(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
                "-ExecutionPolicy", "Bypass", "-File", str(script)]
-        # A hidden console of its own (PowerShell misbehaves with none at all, as
-        # DETACHED_PROCESS gives it), and out of the app's job if it's in one, so
-        # it isn't killed when the app exits.
-        base = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        # A hidden console of its own. Started with DETACHED_PROCESS (no console
+        # at all), Windows PowerShell exits at once without running the script.
+        # cwd is outside the app folder, which can't be moved while it's in use.
         startupinfo = subprocess.STARTUPINFO()
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startupinfo.wShowWindow = subprocess.SW_HIDE
-        for flags in (base | subprocess.CREATE_BREAKAWAY_FROM_JOB, base):
-            try:
-                subprocess.Popen(cmd, cwd=str(prepared.staging.parent), creationflags=flags,
-                                 startupinfo=startupinfo, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 close_fds=True)
-                return
-            except OSError:
-                if not flags & subprocess.CREATE_BREAKAWAY_FROM_JOB:
-                    raise  # breakaway refused is retried without it; this is real
+        subprocess.Popen(cmd, cwd=str(prepared.install_root.parent),
+                         creationflags=subprocess.CREATE_NO_WINDOW
+                         | subprocess.CREATE_NEW_PROCESS_GROUP,
+                         startupinfo=startupinfo, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True)
     else:
         script.chmod(0o700)
         subprocess.Popen(["/bin/sh", str(script)], cwd=str(prepared.staging.parent),
