@@ -51,8 +51,10 @@ The app isn't code-signed yet, so the first launch shows a warning:
 Enter your Soulseek username and password in the app. If you don't have an
 account, any new username and password creates one on first login.
 
-To make a new release, push a tag such as `v0.2.0`. GitHub Actions then builds
-all four downloads and publishes them, along with the sockseek source code.
+To publish a new release, go to **Actions > Build desktop app > Run workflow**,
+enter a tag such as `v0.3.0` under "release_tag", and click **Run workflow**.
+(Pushing a `v*` tag works too.) GitHub Actions builds all four downloads and
+publishes them with the sockseek source code.
 
 ## Running from source
 
