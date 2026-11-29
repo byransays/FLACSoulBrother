@@ -67,6 +67,15 @@ The app isn't code-signed yet, so the first launch shows a warning:
   If macOS says the app is damaged, run
   `xattr -dr com.apple.quarantine "/path/to/FLAC Soul Brother.app"` in Terminal.
 
+### Updates
+
+When the app opens, it checks the Releases page for a newer version. If one is
+out, a bar at the top of the window offers a **Download** button. It saves the
+build for your computer to your Downloads folder and shows it there. Unzip it
+and use it in place of the old copy. Your settings and progress are kept. The
+app never replaces itself. You can turn the check off, or run it by hand, from
+the **Help** menu.
+
 Enter your Soulseek username and password in the app. If you don't have an
 account, any new username and password creates one on first login.
 

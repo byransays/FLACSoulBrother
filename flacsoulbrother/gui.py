@@ -9,7 +9,7 @@ import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from flacsoulbrother import __version__, settings_store
+from flacsoulbrother import __version__, settings_store, updater
 from flacsoulbrother import progress as prog
 from flacsoulbrother.library import resolve_folder, resolve_output_folder
 from flacsoulbrother.soulseek import bundled_dir, bundled_executable
@@ -21,7 +21,7 @@ from flacsoulbrother.workflow import (
 APP_NAME = "FLAC Soul Brother"
 SAVED_FIELDS = ("library", "output", "mode", "batch_size", "threshold", "write_log",
                 "sockseek", "sockseek_args", "username", "password", "remember_password",
-                "skip_file", "retry_threshold")
+                "skip_file", "retry_threshold", "check_updates")
 
 # Colours taken from the icon: deep navy, dark blue cards, a brighter blue accent.
 BG = "#0b1430"
@@ -50,8 +50,11 @@ def _base_dir() -> Path:
 
 
 class App:
-    def __init__(self, root: tk.Tk, downloader_factory=make_downloader, settings_file=None):
+    def __init__(self, root: tk.Tk, downloader_factory=make_downloader, settings_file=None,
+                 update_checker=updater.check_for_update):
         self.root = root
+        self.update_checker = update_checker  # None turns update checks off (tests)
+        self.update = None
         self.settings_file = settings_file
         self.downloader_factory = downloader_factory
         self.messages = queue.Queue()
@@ -79,6 +82,8 @@ class App:
         self.remember_password = tk.BooleanVar(value=False)
         self.skip_file = tk.StringVar()
         self.retry_threshold = tk.StringVar(value=f"{RETRY_THRESHOLD}%")
+        self.check_updates = tk.BooleanVar(value=True)
+        self.update_text = tk.StringVar()
         self.status = tk.StringVar(value="Choose your folders, then click Start.")
         self.current = tk.StringVar(value="")
         self.stats = {key: tk.StringVar(value="0") for key, _, _ in STAT_TILES}
@@ -86,6 +91,11 @@ class App:
 
         menubar = tk.Menu(root)
         help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(label="Check for updates…",
+                              command=lambda: self.check_for_update(manual=True))
+        help_menu.add_checkbutton(label="Check for updates when the app opens",
+                                  variable=self.check_updates, command=self._save)
+        help_menu.add_separator()
         help_menu.add_command(label="About and licenses", command=self.show_about)
         menubar.add_cascade(label="Help", menu=help_menu)
         root.config(menu=menubar)
@@ -111,6 +121,8 @@ class App:
         outer.rowconfigure(6, weight=1)
 
         self.root.after(100, self._drain)
+        if self.check_updates.get():
+            self.root.after(1500, self.check_for_update)
 
     # ---------------------------------------------------------------- styling
 
@@ -192,6 +204,16 @@ class App:
         style.map("Link.TButton", background=[("active", BG), ("pressed", BG)],
                   foreground=[("active", TEXT)])
 
+        style.configure("Update.TButton", background=ACCENT, foreground="#ffffff",
+                        bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT,
+                        font=self.fonts["bold"], padding=(16, 4), focuscolor=ACCENT)
+        style.map("Update.TButton",
+                  background=[("disabled", BORDER), ("pressed", ACCENT_DOWN), ("active", ACCENT_HOVER)],
+                  foreground=[("disabled", MUTED)])
+        style.configure("Muted.TButton", background=CARD, foreground=MUTED, bordercolor=CARD,
+                        lightcolor=CARD, darkcolor=CARD, padding=(4, 2), focuscolor=CARD)
+        style.map("Muted.TButton", background=[("active", CARD), ("pressed", CARD)],
+                  foreground=[("active", TEXT)])
         style.configure("Horizontal.TProgressbar", troughcolor=FIELD, background=ACCENT,
                         bordercolor=FIELD, lightcolor=ACCENT, darkcolor=ACCENT, thickness=10)
 
@@ -212,7 +234,9 @@ class App:
     # --------------------------------------------------------------- sections
 
     def _build_header(self, parent):
-        header = ttk.Frame(parent, style="App.TFrame")
+        wrap = ttk.Frame(parent, style="App.TFrame")
+        header = ttk.Frame(wrap, style="App.TFrame")
+        header.pack(side="top", fill="x")
         if getattr(self, "_logo", None):
             ttk.Label(header, image=self._logo, style="App.TLabel").pack(side="left", padx=(0, 12))
         text = ttk.Frame(header, style="App.TFrame")
@@ -220,7 +244,16 @@ class App:
         ttk.Label(text, text=APP_NAME, style="Title.TLabel").pack(anchor="w")
         ttk.Label(text, text="Upgrade your mp3 library to FLAC from Soulseek. Your mp3s are never touched.",
                   style="Tagline.TLabel").pack(anchor="w")
-        return header
+        # Shown only when a newer version is out.
+        self.update_banner = ttk.Frame(wrap, style="Card.TFrame", padding=(16, 8))
+        ttk.Label(self.update_banner, textvariable=self.update_text, style="Status.TLabel").pack(
+            side="left")
+        self.update_button = ttk.Button(self.update_banner, text="Download", style="Update.TButton",
+                                        command=self.download_update)
+        self.update_button.pack(side="right")
+        ttk.Button(self.update_banner, text="What's new", style="Muted.TButton",
+                   command=self._open_release_page).pack(side="right", padx=(0, 10))
+        return wrap
 
     def _build_folders(self, parent):
         card = self._card(parent, "Folders")
@@ -444,6 +477,25 @@ class App:
                 elif kind == "finished":
                     self._set_running(False)
                     self.current.set("")
+                elif kind == "update_found":
+                    self._show_update(value)
+                elif kind == "no_update":
+                    messagebox.showinfo(APP_NAME, f"You have the latest version ({__version__}).")
+                elif kind == "update_text":
+                    self.update_text.set(value)
+                elif kind == "update_done":
+                    self.update_text.set(f"Version {self.update.version} downloaded")
+                    self.update_button.configure(text="Downloaded")
+                    updater.show_in_folder(value)
+                    messagebox.showinfo(
+                        APP_NAME,
+                        f"Version {self.update.version} was saved to:\n{value}\n\n"
+                        "Close this app, unzip the new copy and use it in place of the old "
+                        "one. Your settings and progress are kept.")
+                elif kind == "update_error":
+                    self.update_text.set(f"Version {self.update.version} is available")
+                    self.update_button.configure(state="normal", text="Download")
+                    messagebox.showerror(APP_NAME, f"Couldn't download the update: {value}")
                 elif kind == "error":
                     self._set_running(False)
                     self.status.set(value)
@@ -590,6 +642,41 @@ class App:
         self.stop_requested = True
         self.status.set("Stopping after the current album…")
         self.continue_event.set()  # release a paused run so it can stop
+
+    # ---------------------------------------------------------------- updates
+    def check_for_update(self, manual=False):
+        if self.update_checker is None:
+            return
+        def work():
+            found = self.update_checker(__version__)
+            self.post("update_found" if found else ("no_update" if manual else "ignore"), found)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_update(self, update):
+        self.update = update
+        self.update_text.set(f"A new version, {update.version}, is available.")
+        self.update_button.configure(state="normal", text="Download")
+        self.update_banner.pack(side="top", fill="x", pady=(12, 0))
+
+    def download_update(self):
+        update = self.update
+        if not update or not update.asset_url:
+            return self._open_release_page()
+        self.update_button.configure(state="disabled", text="Downloading…")
+        def progress(done, total):
+            if total:
+                self.post("update_text", f"Downloading {update.version}: {done * 100 // total}%")
+        def work():
+            try:
+                path = updater.download(update, on_progress=progress)
+                self.post("update_done", path)
+            except Exception as err:
+                self.post("update_error", str(err))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_release_page(self):
+        import webbrowser
+        webbrowser.open(self.update.page_url if self.update else updater.RELEASES_PAGE)
 
     # ---------------------------------------------------- icon, settings, about
 
