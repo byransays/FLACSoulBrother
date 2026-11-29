@@ -72,6 +72,19 @@ class Candidate:
         return self.images[0] if self.images else None
 
 
+def common_folder(files: List[PurePosixPath]) -> PurePosixPath:
+    """The deepest folder all the files share. Done by hand rather than with
+    os.path.commonpath, which would use backslashes on Windows."""
+    common = files[0].parent.parts
+    for f in files[1:]:
+        parts = f.parent.parts
+        n = 0
+        while n < min(len(common), len(parts)) and common[n] == parts[n]:
+            n += 1
+        common = common[:n]
+    return PurePosixPath(*common) if common else PurePosixPath(".")
+
+
 def parse_search_results(text: str) -> List[Candidate]:
     """Read the JSON that ``sockseek --print json-all`` prints, best result first.
     Album searches give a folder of "Files" per result, song searches one "File"."""
@@ -99,7 +112,7 @@ def parse_search_results(text: str) -> List[Candidate]:
         if not user or not files:
             continue
         if item.get("Files") is not None:  # a folder: link to the folder all files share
-            folder = os.path.commonpath([str(f.parent) for f in files])
+            folder = str(common_folder(files))
             link = f"slsk://{user}/{folder}/"
         else:
             link = f"slsk://{user}/{files[0]}"

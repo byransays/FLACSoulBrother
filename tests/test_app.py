@@ -706,6 +706,8 @@ def test_search_results_are_read_from_sockseek_json():
     assert album.user == "bob" and [f.name for f in album.files] == ["01 One.flac", "02 Two.flac"]
     assert album.link == "slsk://bob/@@x/Music/A - B/"
     assert album.cover().name == "cover.jpg"
+    from flacsoulbrother.soulseek import common_folder
+    assert str(common_folder([PurePosixPath("a/b/CD1/1.flac"), PurePosixPath("a/b/CD2/1.flac")])) == "a/b"
     assert song.link == "slsk://amy/Songs/03 Three.flac"
     with pytest.raises(ValueError):
         parse_search_results("[cli] Login failed")
