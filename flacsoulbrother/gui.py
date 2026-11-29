@@ -12,7 +12,10 @@ from tkinter import filedialog, messagebox, ttk
 from flacsoulbrother import __version__, settings_store, updater
 from flacsoulbrother import progress as prog
 from flacsoulbrother.library import resolve_folder, resolve_output_folder
-from flacsoulbrother.soulseek import bundled_dir, bundled_executable
+from flacsoulbrother.soulseek import (
+    DEFAULT_TIME_LIMIT, TIME_LIMIT_CHOICES, bundled_dir, bundled_executable, describe_time_limit,
+    parse_time_limit,
+)
 from flacsoulbrother.workflow import (
     BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, RETRY_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings,
     make_downloader,
@@ -21,7 +24,7 @@ from flacsoulbrother.workflow import (
 APP_NAME = "FLAC Soul Brother"
 SAVED_FIELDS = ("library", "output", "mode", "batch_size", "threshold", "write_log",
                 "sockseek", "sockseek_args", "username", "password", "remember_password",
-                "skip_file", "retry_threshold", "check_updates")
+                "skip_file", "retry_threshold", "check_updates", "time_limit")
 
 # Colours taken from the icon: deep navy, dark blue cards, a brighter blue accent.
 BG = "#0b1430"
@@ -62,6 +65,7 @@ class App:
         self.stop_requested = False
         self.worker = None
         self.run = None
+        self.downloader = None
 
         root.title(APP_NAME)
         root.configure(bg=BG)
@@ -74,6 +78,7 @@ class App:
         self.output = tk.StringVar()
         self.batch_size = tk.StringVar(value=str(DEFAULT_BATCH))
         self.threshold = tk.StringVar(value=f"{DEFAULT_THRESHOLD}%")
+        self.time_limit = tk.StringVar(value=describe_time_limit(DEFAULT_TIME_LIMIT))
         self.write_log = tk.BooleanVar(value=True)
         self.sockseek = tk.StringVar()
         self.sockseek_args = tk.StringVar()
@@ -285,11 +290,17 @@ class App:
         self.threshold_box = ttk.Combobox(card, textvariable=self.threshold, state="readonly",
                                           width=7, values=[f"{t}%" for t in THRESHOLD_CHOICES])
         self.threshold_box.grid(row=2, column=1, sticky="w", padx=(10, 0), pady=4)
+        ttk.Label(card, text="Time limit per album").grid(row=3, column=0, sticky="w", pady=4)
+        self.time_limit_box = ttk.Combobox(
+            card, textvariable=self.time_limit, state="readonly", width=7,
+            values=[describe_time_limit(m) for m in TIME_LIMIT_CHOICES])
+        self.time_limit_box.grid(row=3, column=1, sticky="w", padx=(10, 0), pady=4)
         self.log_check = ttk.Checkbutton(card, text=f'Write "{SKIP_LOG}"', variable=self.write_log)
-        self.log_check.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        ttk.Label(card, text="Pauses after each batch. Downloads that\nmatch below the threshold are skipped.",
+        self.log_check.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(card, text="Pauses after each batch. Downloads that\nmatch below the threshold are skipped.\n"
+                  "Slower albums are stopped and retried next run.",
                   style="Muted.TLabel", justify="left").grid(
-            row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
         return card
 
     def _build_login(self, parent):
@@ -518,7 +529,7 @@ class App:
         for w in (self.scan_button, self.start_button, self.retry_button, self.log_check,
                   *self.mode_buttons):
             w.configure(state=state)
-        for box in (self.batch_box, self.threshold_box, self.retry_box):
+        for box in (self.batch_box, self.threshold_box, self.retry_box, self.time_limit_box):
             box.configure(state="disabled" if running else "readonly")
         self.stop_button.configure(state="normal" if running else "disabled")
         if not running:
@@ -578,11 +589,13 @@ class App:
                 downloader = self.downloader_factory(
                     self.sockseek.get().strip() or None, self.sockseek_args.get(),
                     lambda line: self.post("log", line),
-                    self.username.get().strip(), self.password.get())
+                    self.username.get().strip(), self.password.get(),
+                    time_limit_minutes=parse_time_limit(self.time_limit.get()))
         except ValueError as err:
             messagebox.showerror(APP_NAME, str(err))
             return
         self._save()
+        self.downloader = downloader
         self.stop_requested = False
         self.continue_event.clear()
         self.bar.configure(value=0)
@@ -640,8 +653,11 @@ class App:
 
     def on_stop(self):
         self.stop_requested = True
-        self.status.set("Stopping after the current album…")
+        self.status.set("Stopping…")
         self.continue_event.set()  # release a paused run so it can stop
+        cancel = getattr(self.downloader, "cancel", None)
+        if cancel:
+            cancel()  # stop the sockseek download running now, rather than waiting for it
 
     # ---------------------------------------------------------------- updates
     def check_for_update(self, manual=False):
@@ -697,6 +713,9 @@ class App:
             if name in saved:
                 if name == "batch_size" and str(saved[name]) not in map(str, BATCH_CHOICES):
                     continue  # older versions allowed any number
+                if name == "time_limit" and saved[name] not in (
+                        describe_time_limit(m) for m in TIME_LIMIT_CHOICES):
+                    continue
                 try:
                     getattr(self, name).set(saved[name])
                 except tk.TclError:

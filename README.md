@@ -42,6 +42,10 @@ never changed. The FLAC copies are saved to a separate output folder.
    whole album. Songs that weren't found leave the album marked `partial`, and
    they're tried again on the next run.
 6. **Pauses after each batch** of albums until you click **Continue**.
+   **Never hangs on a stuck download.** Stalled transfers are dropped sooner,
+   and an album that takes longer than the **Time limit per album** (default
+   10 minutes) is stopped, logged as timed out and marked `not_found`, so it's
+   tried again on the next run.
 7. **Retries skipped albums at a lower threshold.** Import a `skipped files.log`
    and pick a lower **Retry at** threshold, and only the albums in that log are
    tried again. Albums that get upgraded are taken out of the log, and ones
@@ -120,10 +124,13 @@ This opens the app window. In the window:
 2. Pick **Albums per batch** from the dropdown (50 to 1000 in steps of 50,
    default 50). This is how many albums to process before pausing.
 3. Pick the **Match threshold** from the dropdown (10% to 100%, default 70%).
-4. Tick or untick **Write skipped albums to "skipped files.log"**.
-5. Click **Start**. After each batch, the run pauses until you click
-   **Continue**. Click **Stop** to finish the current album and stop. Your
-   progress is saved.
+4. Pick the **Time limit per album** (5 to 60 minutes, or No limit; default
+   10 minutes). A download still going after this is stopped and retried next
+   run. Raise it if large hi-res albums on a slow connection get cut off.
+5. Tick or untick **Write skipped albums to "skipped files.log"**.
+6. Click **Start**. After each batch, the run pauses until you click
+   **Continue**. Click **Stop** to stop straight away, even mid-download; the
+   album being downloaded is left to do next run. Your progress is saved.
 
 **Scan only** builds the album list without downloading anything.
 
@@ -140,7 +147,7 @@ you'll be asked for:
 ```
 python -m flacsoulbrother --cli
 python -m flacsoulbrother ~/Music --root -o ~/FLAC -b 100 -t 80 --no-skip-log
-python -m flacsoulbrother ~/Music/Artist/Album --single -o ~/FLAC -b 50
+python -m flacsoulbrother ~/Music/Artist/Album --single -o ~/FLAC -b 50 --time-limit 20
 python -m flacsoulbrother --retry-skipped -o ~/FLAC -t 50
 python -m flacsoulbrother --retry-skipped "~/FLAC/skipped files.log" -o ~/FLAC -t 40
 ```

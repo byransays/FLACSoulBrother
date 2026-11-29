@@ -6,11 +6,15 @@ it is looked for on your PATH. The Soulseek login comes from the app's login
 fields, or from sockseek's own config file (``~/.config/sockseek/sockseek.conf``).
 """
 
+import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -30,10 +34,43 @@ HIGHEST_QUALITY_PREFS = [
 ]
 
 
+# Stop a stuck transfer sooner. sockseek's own defaults retry a file up to 10
+# times, and each try may sit for 30 s without progress, so one bad peer can tie
+# an album up for a long time. Progress bars are turned off because the app's
+# log can't redraw them; plain lines are printed instead.
+STALL_OPTIONS = [
+    "--max-retries", "3",
+    "--max-stale-time", "30000",
+    "--no-progress",
+]
+
+# The longest one album (or one song, for partial albums) may take before
+# sockseek is stopped and the album marked not found, to be tried again next
+# run. 0 means no limit.
+TIME_LIMIT_CHOICES = [5, 10, 15, 20, 30, 45, 60, 0]  # minutes
+DEFAULT_TIME_LIMIT = 10
+
+
+def describe_time_limit(minutes: int) -> str:
+    return "No limit" if not minutes else f"{minutes} min"
+
+
+def parse_time_limit(text) -> int:
+    """'10 min', '10' or 'No limit' to minutes (0 for no limit)."""
+    raw = str(text).strip().lower().replace("min", "").strip()
+    if raw in ("", "no limit", "none", "off", "0"):
+        return 0
+    if not raw.isdigit():
+        raise ValueError("The time limit is a number of minutes, or 0 for no limit.")
+    return int(raw)
+
+
 @dataclass
 class Result:
     files: List[Path] = field(default_factory=list)  # FLAC files downloaded
     error: str = ""
+    timed_out: bool = False  # sockseek was stopped for taking too long
+    cancelled: bool = False  # sockseek was stopped because the run was stopped
 
 
 def bundled_dir() -> Path:
@@ -89,14 +126,50 @@ def hidden_window_kwargs() -> dict:
     return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": startupinfo}
 
 
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Stop sockseek and anything it started. On Windows taskkill /T takes the
+    whole process tree (run with no console window); elsewhere sockseek was
+    started in its own process group, so the group is killed."""
+    if proc.poll() is not None:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL, **hidden_window_kwargs())
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
 class SockseekDownloader:
     def __init__(self, executable: str, extra_args: str = "", on_output=None,
-                 username: str = "", password: str = ""):
+                 username: str = "", password: str = "",
+                 time_limit: float = DEFAULT_TIME_LIMIT * 60):
         self.executable = executable
         self.extra_args = shlex.split(extra_args)
         self.username = username
         self.password = password
         self.on_output = on_output  # if set, sockseek's output lines go here, not the terminal
+        self.time_limit = time_limit  # seconds per sockseek run; 0 or None for no limit
+        self._cancel = threading.Event()
+        self._proc: Optional[subprocess.Popen] = None
+
+    def cancel(self) -> None:
+        """Stop the download that's running now (the Stop button), and any after it."""
+        self._cancel.set()
+        proc = self._proc
+        if proc is not None:
+            kill_tree(proc)
+
+    def _say(self, text: str) -> None:
+        (self.on_output or print)(text)
 
     def command(self, artist: str, album: str, target: Path, song: bool = False) -> List[str]:
         """``album`` is the album name, or the track title when ``song`` is True."""
@@ -109,6 +182,8 @@ class SockseekDownloader:
             *HIGHEST_QUALITY_PREFS,
         ]
         old_sldl = Path(self.executable).stem.lower() == "sldl"
+        if not old_sldl:
+            cmd += STALL_OPTIONS  # sockseek 3 options; sldl 2.x may not know them all
         if song and not old_sldl:
             cmd.append("--song")  # sockseek 3 searches whole albums unless told otherwise
         elif not song and old_sldl:
@@ -128,25 +203,72 @@ class SockseekDownloader:
 
     def _download(self, cmd: List[str], target: Path) -> Result:
         target.mkdir(parents=True, exist_ok=True)
+        if self._cancel.is_set():
+            return Result([], "stopped", cancelled=True)
         try:
-            returncode = self._run(cmd)
+            returncode, timed_out = self._run(cmd)
         except OSError as err:
             return Result([], f"Couldn't run {self.executable}: {err}")
+        if self._cancel.is_set():
+            return Result([], "stopped", cancelled=True)
+        if timed_out:
+            # Files left behind may be half written, so none are kept.
+            minutes = self.time_limit / 60
+            return Result([], f"no FLAC found: timed out after {minutes:g} min", timed_out=True)
         flacs = list_flacs(target)
         if flacs:
             return Result(flacs)
         return Result([], f"no FLAC found (exit code {returncode})")
 
-    def _run(self, cmd: List[str]) -> int:
-        if self.on_output is None:
-            return subprocess.run(cmd).returncode
-        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, text=True, errors="replace",
-                              **hidden_window_kwargs()) as proc:
-            for line in proc.stdout:
+    def _run(self, cmd: List[str]):
+        """Run sockseek, stopping it once it passes the time limit. Returns
+        (exit code, whether it timed out)."""
+        kwargs = dict(stdin=subprocess.DEVNULL)
+        if self.on_output is not None:
+            kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          errors="replace", **hidden_window_kwargs())
+        if sys.platform != "win32":
+            kwargs["start_new_session"] = True  # its own process group, so it can be killed whole
+        proc = subprocess.Popen(cmd, **kwargs)
+        self._proc = proc
+        reader = None
+        if self.on_output is not None:
+            reader = threading.Thread(target=self._forward, args=(proc.stdout,), daemon=True)
+            reader.start()
+        deadline = time.monotonic() + self.time_limit if self.time_limit else None
+        timed_out = False
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if self._cancel.is_set():
+                    kill_tree(proc)
+                elif deadline is not None and time.monotonic() >= deadline:
+                    timed_out = True
+                    self._say(f"  Timed out: still downloading after {self.time_limit / 60:g} "
+                              "min, so sockseek was stopped.")
+                    kill_tree(proc)
+        except BaseException:
+            kill_tree(proc)  # e.g. Ctrl+C in the terminal: never leave sockseek running
+            raise
+        finally:
+            self._proc = None
+            if reader is not None:
+                reader.join(timeout=5)
+            if proc.stdout is not None:
+                proc.stdout.close()
+        return proc.returncode, timed_out
+
+    def _forward(self, stream) -> None:
+        try:
+            for line in stream:
                 if line.strip():
                     self.on_output("    " + line.rstrip())
-            return proc.wait()
+        except (OSError, ValueError):
+            pass  # the pipe was closed because sockseek was stopped
 
 
 def describe_quality(files: List[Path]) -> str:

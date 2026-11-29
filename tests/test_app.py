@@ -166,10 +166,10 @@ def test_missing_sockseek_is_explained(library, tmp_path, capsys, monkeypatch):
 
 
 def test_sockseek_command(tmp_path):
-    from flacsoulbrother.soulseek import HIGHEST_QUALITY_PREFS
+    from flacsoulbrother.soulseek import HIGHEST_QUALITY_PREFS, STALL_OPTIONS
     cmd = SockseekDownloader("sockseek", "--user me --pass secret").command("A", "B", tmp_path)
     assert cmd == ["sockseek", "A - B", "-p", str(tmp_path), "--format", "flac",
-                   "--pref-format", "flac", *HIGHEST_QUALITY_PREFS,
+                   "--pref-format", "flac", *HIGHEST_QUALITY_PREFS, *STALL_OPTIONS,
                    "--user", "me", "--pass", "secret"]
     # hi-res is preferred, not penalised by sockseek's 48 kHz / 2500 kbps defaults
     assert cmd[cmd.index("--pref-min-bitdepth") + 1] == "24"
@@ -574,3 +574,115 @@ def test_update_download_saves_the_file(tmp_path):
                     opener=lambda url, timeout: Response(b"hello"))
     assert path.read_bytes() == b"hello" and path.name == update.asset_name
     assert seen[-1] == (5, 5) and not list(tmp_path.glob("*.part"))
+
+
+# Stalled downloads
+
+def fake_sockseek(tmp_path, body):
+    """A stand-in sockseek: a Python script that ignores its arguments."""
+    import sys
+    script = tmp_path / "fake_sockseek.py"
+    script.write_text(body)
+    return [sys.executable, str(script)]
+
+
+class ScriptDownloader(SockseekDownloader):
+    def __init__(self, cmd, **kwargs):
+        super().__init__("sockseek", **kwargs)
+        self.cmd = cmd
+
+    def command(self, artist, album, target, song=False):
+        return self.cmd + [str(target)]
+
+
+def test_stall_options_are_passed_to_sockseek(tmp_path):
+    cmd = SockseekDownloader("sockseek").command("A", "B", tmp_path)
+    assert cmd[cmd.index("--max-retries") + 1] == "3"
+    assert "--max-stale-time" in cmd and "--no-progress" in cmd
+    assert "--no-progress" not in SockseekDownloader("/bin/sldl").command("A", "B", tmp_path)
+
+
+def test_hung_download_is_stopped_at_the_time_limit(tmp_path):
+    import time
+    lines = []
+    cmd = fake_sockseek(tmp_path, "import sys, time\nprint('searching', flush=True)\n"
+                                  "open(sys.argv[1] + '/half.flac', 'w').write('x')\ntime.sleep(60)\n")
+    d = ScriptDownloader(cmd, on_output=lines.append, time_limit=1.5)
+    start = time.monotonic()
+    result = d.download("A", "B", tmp_path / "staging")
+    assert time.monotonic() - start < 10
+    assert result.timed_out and result.files == []  # half-written files aren't kept
+    assert result.error.startswith("no FLAC found: timed out")
+    assert any("Timed out" in line for line in lines)
+    assert any("searching" in line for line in lines)
+
+
+def test_finished_download_within_the_limit_is_kept(tmp_path):
+    cmd = fake_sockseek(tmp_path, "import sys\nopen(sys.argv[1] + '/01 Song.flac', 'w').write('x')\n")
+    result = ScriptDownloader(cmd, on_output=lambda line: None, time_limit=30).download(
+        "A", "B", tmp_path / "staging")
+    assert not result.timed_out and [f.name for f in result.files] == ["01 Song.flac"]
+
+
+def test_terminal_run_also_has_a_time_limit(tmp_path):
+    cmd = fake_sockseek(tmp_path, "import time\ntime.sleep(60)\n")
+    result = ScriptDownloader(cmd, time_limit=1).download("A", "B", tmp_path / "staging")
+    assert result.timed_out
+
+
+def test_stop_ends_a_running_download(tmp_path):
+    import threading
+    import time
+    cmd = fake_sockseek(tmp_path, "import time\ntime.sleep(60)\n")
+    d = ScriptDownloader(cmd, on_output=lambda line: None, time_limit=0)
+    threading.Timer(1, d.cancel).start()
+    start = time.monotonic()
+    result = d.download("A", "B", tmp_path / "staging")
+    assert result.cancelled and time.monotonic() - start < 10
+
+
+class TimingOutDownloader(FakeDownloader):
+    def download(self, artist, album, target):
+        self.calls.append((artist, album))
+        return Result([], "no FLAC found: timed out after 10 min", timed_out=True)
+
+
+def test_timed_out_album_is_marked_not_found_and_retried(library, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    lines = []
+    from flacsoulbrother.workflow import Run, Settings
+    run = Run(Settings(library, out, batch_size=50), log=lines.append)
+    run.download_all(run.scan(), TimingOutDownloader(), lambda n: True)
+    rows = read_progress(out)
+    assert {r["status"] for r in rows.values()} == {prog.NOT_FOUND}
+    assert "timed out" in rows["First"]["last_error"]
+    assert any("tried again next run" in line for line in lines)
+    again = Run(Settings(library, out, batch_size=50), log=lambda t: None)
+    assert len(again.scan()) == 3
+
+
+class CancelledDownloader(FakeDownloader):
+    def download(self, artist, album, target):
+        self.calls.append((artist, album))
+        return Result([], "stopped", cancelled=True)
+
+
+def test_stopped_album_is_left_as_it_was(library, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    from flacsoulbrother.workflow import Run, Settings
+    run = Run(Settings(library, out, batch_size=50), log=lambda t: None)
+    d = CancelledDownloader()
+    run.download_all(run.scan(), d, lambda n: True, should_stop=lambda: bool(d.calls))
+    rows = read_progress(out)
+    assert len(d.calls) == 1
+    assert {r["status"] for r in rows.values()} == {prog.PENDING}
+
+
+def test_time_limit_text():
+    from flacsoulbrother.soulseek import describe_time_limit, parse_time_limit
+    assert parse_time_limit(describe_time_limit(15)) == 15
+    assert parse_time_limit("No limit") == 0
+    with pytest.raises(ValueError):
+        parse_time_limit("soon")

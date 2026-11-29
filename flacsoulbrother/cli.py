@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from flacsoulbrother.library import resolve_folder, resolve_output_folder
+from flacsoulbrother.soulseek import DEFAULT_TIME_LIMIT
 from flacsoulbrother.workflow import (
     BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, RETRY_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, check_threshold,
     make_downloader,
@@ -89,6 +90,11 @@ def build_parser() -> argparse.ArgumentParser:
         "folder), usually with a lower --threshold. No mp3 folder is needed.",
     )
     p.add_argument("--scan-only", action="store_true", help="build the album list only, download nothing")
+    p.add_argument(
+        "--time-limit", type=int, default=DEFAULT_TIME_LIMIT, metavar="MINUTES",
+        help="stop a download that takes longer than this and mark the album not found, "
+        f"to be tried again next run; 0 for no limit (default {DEFAULT_TIME_LIMIT})",
+    )
     p.add_argument("--sockseek", help="path to the sockseek (or sldl) program, if not on your PATH")
     p.add_argument("--sockseek-args", default="",
                    help='extra options for sockseek, e.g. "--user NAME --pass PASS"')
@@ -157,7 +163,10 @@ def retry_cli(args, input_fn, downloader) -> int:
 
 def download_cli(run, remaining, args, input_fn, downloader, ask_threshold=True) -> int:
     if downloader is None:
-        downloader = make_downloader(args.sockseek, args.sockseek_args)
+        if args.time_limit < 0:
+            raise ValueError("The time limit is a number of minutes, or 0 for no limit.")
+        downloader = make_downloader(args.sockseek, args.sockseek_args,
+                                     time_limit_minutes=args.time_limit)
 
     s = run.settings
     s.batch_size = parse_batch_size(args.batch_size) if args.batch_size else ask_until_valid(
