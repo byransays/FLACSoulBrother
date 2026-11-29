@@ -88,7 +88,8 @@ class Run:
     def download_all(self, remaining: List[dict], downloader,
                      wait_to_continue: Callable[[int], bool],
                      should_stop: Callable[[], bool] = lambda: False,
-                     on_album: Callable[[int, int], None] = lambda done, total: None) -> None:
+                     on_album: Callable[[int, int], None] = lambda done, total: None,
+                     on_album_start: Callable[[dict], None] = lambda row: None) -> None:
         """Process albums, calling ``wait_to_continue(batch_size)`` after each batch.
         It returns False to stop the run."""
         size = self.settings.batch_size
@@ -97,6 +98,7 @@ class Run:
                 self.log("Stopped. Progress is saved, run again to continue.")
                 break
             self.log(f"\n[{i}/{len(remaining)}] {row['album_artist']} - {row['album']}")
+            on_album_start(row)
             self.process_album(row, downloader)
             on_album(i, len(remaining))
             if i % size == 0 and i < len(remaining):

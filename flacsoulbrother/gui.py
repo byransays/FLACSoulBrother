@@ -5,20 +5,47 @@ import queue
 import sys
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from tkinter.scrolledtext import ScrolledText
 
 from flacsoulbrother import __version__, settings_store
+from flacsoulbrother import progress as prog
 from flacsoulbrother.library import resolve_folder, resolve_output_folder
 from flacsoulbrother.soulseek import bundled_dir, bundled_executable
 from flacsoulbrother.workflow import (
-    BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, make_downloader,
+    BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings,
+    make_downloader,
+)
+
+APP_NAME = "FLAC Soul Brother"
+SAVED_FIELDS = ("library", "output", "mode", "batch_size", "threshold", "write_log",
+                "sockseek", "sockseek_args", "username", "password", "remember_password")
+
+# Colours taken from the icon: deep navy, dark blue cards, a brighter blue accent.
+BG = "#0b1430"
+CARD = "#132350"
+FIELD = "#0e1a3d"
+BORDER = "#24376b"
+TEXT = "#e8eeff"
+MUTED = "#93a5d6"
+ACCENT = "#3d7bff"
+ACCENT_HOVER = "#5a90ff"
+ACCENT_DOWN = "#2d63d6"
+GOOD = "#4cc38a"
+WARN = "#f0b44c"
+BAD = "#ef6b6b"
+
+STAT_TILES = (
+    ("done", "Upgraded", GOOD),
+    ("skipped", "Skipped", WARN),
+    ("missing", "Not found", BAD),
+    ("left", "Still to do", MUTED),
 )
 
 
-SAVED_FIELDS = ("library", "output", "mode", "batch_size", "threshold", "write_log",
-                "sockseek", "sockseek_args", "username", "password", "remember_password")
+def _base_dir() -> Path:
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 
 
 class App:
@@ -30,15 +57,13 @@ class App:
         self.continue_event = threading.Event()
         self.stop_requested = False
         self.worker = None
+        self.run = None
 
-        root.title("FLAC Soul Brother")
+        root.title(APP_NAME)
+        root.configure(bg=BG)
+        root.minsize(760, 720)
         self._set_window_icon()
-        root.minsize(640, 480)
-        frame = ttk.Frame(root, padding=12)
-        frame.grid(sticky="nsew")
-        root.columnconfigure(0, weight=1)
-        root.rowconfigure(0, weight=1)
-        frame.columnconfigure(1, weight=1)
+        self._setup_style()
 
         self.library = tk.StringVar()
         self.mode = tk.StringVar(value="root")
@@ -51,6 +76,9 @@ class App:
         self.username = tk.StringVar()
         self.password = tk.StringVar()
         self.remember_password = tk.BooleanVar(value=False)
+        self.status = tk.StringVar(value="Choose your folders, then click Start.")
+        self.current = tk.StringVar(value="")
+        self.stats = {key: tk.StringVar(value="0") for key, _, _ in STAT_TILES}
         self._load_saved()
 
         menubar = tk.Menu(root)
@@ -59,138 +87,347 @@ class App:
         menubar.add_cascade(label="Help", menu=help_menu)
         root.config(menu=menubar)
 
-        row = 0
-        row = self._folder_row(frame, row, "mp3 folder", self.library,
-                               "Choose an album folder or a root folder of albums")
-        modes = ttk.Frame(frame)
-        modes.grid(row=row, column=1, sticky="w")
-        self.mode_buttons = [
-            ttk.Radiobutton(modes, text="Root folder (scan subfolders for albums)",
-                            variable=self.mode, value="root"),
-            ttk.Radiobutton(modes, text="Single album folder", variable=self.mode, value="single"),
-        ]
-        for b in self.mode_buttons:
-            b.pack(side="left", padx=(0, 12))
-        row += 1
-        row = self._folder_row(frame, row, "Output folder", self.output,
-                               "Choose where to save the FLAC downloads")
+        outer = ttk.Frame(root, style="App.TFrame", padding=(20, 14, 20, 16))
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
 
-        ttk.Label(frame, text="Albums per batch").grid(row=row, column=0, sticky="w", pady=3)
-        self.batch_box = ttk.Combobox(
-            frame, textvariable=self.batch_size, state="readonly", width=6,
-            values=[str(n) for n in BATCH_CHOICES],
-        )
-        self.batch_box.grid(row=row, column=1, sticky="w")
-        row += 1
+        self._build_header(outer).grid(row=0, column=0, sticky="ew", pady=(0, 12))
 
-        ttk.Label(frame, text="Match threshold").grid(row=row, column=0, sticky="w", pady=3)
-        self.threshold_box = ttk.Combobox(
-            frame, textvariable=self.threshold, state="readonly", width=6,
-            values=[f"{t}%" for t in THRESHOLD_CHOICES],
-        )
-        self.threshold_box.grid(row=row, column=1, sticky="w")
-        row += 1
+        self._build_folders(outer).grid(row=1, column=0, sticky="ew")
 
-        self.log_check = ttk.Checkbutton(
-            frame, text=f'Write skipped albums to "{SKIP_LOG}"', variable=self.write_log)
-        self.log_check.grid(row=row, column=1, sticky="w", pady=3)
-        row += 1
-
-        login = ttk.LabelFrame(frame, text="Soulseek login", padding=8)
-        login.grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
-        login.columnconfigure(1, weight=1)
-        ttk.Label(login, text="Username").grid(row=0, column=0, sticky="w")
-        ttk.Entry(login, textvariable=self.username).grid(row=0, column=1, sticky="ew", padx=6)
-        ttk.Label(login, text="Password").grid(row=1, column=0, sticky="w", pady=(4, 0))
-        ttk.Entry(login, textvariable=self.password, show="*").grid(
-            row=1, column=1, sticky="ew", padx=6, pady=(4, 0))
-        ttk.Checkbutton(login, text="Remember password", variable=self.remember_password).grid(
-            row=2, column=1, sticky="w", padx=6)
-        ttk.Label(login, text="No account? Any new username and password signs you up.",
-                  foreground="gray").grid(row=3, column=1, sticky="w", padx=6)
-        row += 1
-
-        advanced = ttk.LabelFrame(frame, text="Advanced", padding=8)
-        advanced.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(0, 6))
-        advanced.columnconfigure(1, weight=1)
-        ttk.Label(advanced, text="sockseek program").grid(row=0, column=0, sticky="w")
-        ttk.Entry(advanced, textvariable=self.sockseek).grid(row=0, column=1, sticky="ew", padx=6)
-        ttk.Button(advanced, text="Browse...", command=self._pick_sockseek).grid(row=0, column=2)
-        hint = ("Leave blank to use the built-in copy." if bundled_executable()
-                else "Leave blank to find it on your PATH.")
-        ttk.Label(advanced, text=hint, foreground="gray").grid(row=1, column=1, sticky="w", padx=6)
-        ttk.Label(advanced, text="Extra options").grid(row=2, column=0, sticky="w")
-        ttk.Entry(advanced, textvariable=self.sockseek_args).grid(
-            row=2, column=1, columnspan=2, sticky="ew", padx=6)
-        row += 1
-
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
-        self.scan_button = ttk.Button(buttons, text="Scan only", command=lambda: self.start(False))
-        self.start_button = ttk.Button(buttons, text="Start", command=lambda: self.start(True))
-        self.continue_button = ttk.Button(buttons, text="Continue", command=self.on_continue,
-                                          state="disabled")
-        self.stop_button = ttk.Button(buttons, text="Stop", command=self.on_stop, state="disabled")
-        for b in (self.scan_button, self.start_button, self.continue_button, self.stop_button):
-            b.pack(side="left", padx=(0, 6))
-        row += 1
-
-        self.bar = ttk.Progressbar(frame, mode="determinate")
-        self.bar.grid(row=row, column=0, columnspan=3, sticky="ew")
-        row += 1
-        self.status = tk.StringVar(value="Choose your folders, then click Start.")
-        ttk.Label(frame, textvariable=self.status).grid(row=row, column=0, columnspan=3, sticky="w")
-        row += 1
-
-        self.log_view = ScrolledText(frame, height=14, state="disabled", wrap="word")
-        self.log_view.grid(row=row, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
-        frame.rowconfigure(row, weight=1)
+        middle = ttk.Frame(outer, style="App.TFrame")
+        middle.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        middle.columnconfigure(0, weight=2, uniform="mid")
+        middle.columnconfigure(1, weight=3, uniform="mid")
+        self._build_options(middle).grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        self._build_login(middle).grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        self._build_advanced(outer).grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        self._build_controls(outer).grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        self._build_progress(outer).grid(row=5, column=0, sticky="nsew", pady=(12, 0))
+        outer.rowconfigure(5, weight=1)
 
         self.root.after(100, self._drain)
 
+    # ---------------------------------------------------------------- styling
+
+    def _setup_style(self):
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        families = set(tkfont.families(self.root))
+        base = next((f for f in ("Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter",
+                                 "Cantarell", "DejaVu Sans") if f in families),
+                    tkfont.nametofont("TkDefaultFont").actual("family"))
+        mono = next((f for f in ("Cascadia Mono", "Menlo", "Consolas", "DejaVu Sans Mono")
+                     if f in families), tkfont.nametofont("TkFixedFont").actual("family"))
+        self.fonts = {
+            "base": (base, 10), "small": (base, 9), "bold": (base, 10, "bold"),
+            "title": (base, 20, "bold"), "card": (base, 11, "bold"),
+            "stat": (base, 20, "bold"), "button": (base, 11, "bold"), "mono": (mono, 9),
+        }
+        # Named fonts change every widget's default without overriding ttk style fonts.
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
+            tkfont.nametofont(name).configure(family=base, size=10)
+        # dropdown lists of the comboboxes
+        self.root.option_add("*TCombobox*Listbox.background", FIELD)
+        self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+
+        style.configure(".", background=BG, foreground=TEXT, font=self.fonts["base"],
+                        bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
+                        troughcolor=FIELD, focuscolor=ACCENT, selectbackground=ACCENT)
+        style.configure("App.TFrame", background=BG)
+        style.configure("Card.TFrame", background=CARD)
+        style.configure("TLabel", background=CARD, foreground=TEXT)
+        style.configure("App.TLabel", background=BG, foreground=TEXT)
+        style.configure("Title.TLabel", background=BG, foreground=TEXT, font=self.fonts["title"])
+        style.configure("Tagline.TLabel", background=BG, foreground=MUTED)
+        style.configure("CardTitle.TLabel", background=CARD, foreground=TEXT, font=self.fonts["card"])
+        style.configure("Muted.TLabel", background=CARD, foreground=MUTED, font=self.fonts["small"])
+        style.configure("Status.TLabel", background=CARD, foreground=TEXT, font=self.fonts["bold"])
+        style.configure("Current.TLabel", background=CARD, foreground=MUTED)
+        style.configure("StatValue.TLabel", background=FIELD, font=self.fonts["stat"])
+        style.configure("StatName.TLabel", background=FIELD, foreground=MUTED, font=self.fonts["small"])
+        style.configure("Stat.TFrame", background=FIELD)
+
+        style.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT,
+                        bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER, padding=6)
+        style.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
+        style.configure("TCombobox", fieldbackground=FIELD, background=CARD, foreground=TEXT,
+                        arrowcolor=TEXT, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
+                        padding=5)
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", FIELD), ("disabled", CARD)],
+                  foreground=[("disabled", MUTED)], arrowcolor=[("disabled", MUTED)],
+                  selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", TEXT)],
+                  bordercolor=[("focus", ACCENT)])
+
+        for name in ("TRadiobutton", "TCheckbutton"):
+            style.configure(name, background=CARD, foreground=TEXT, indicatorbackground=FIELD,
+                            indicatorforeground=ACCENT, upperbordercolor=BORDER,
+                            lowerbordercolor=BORDER)
+            style.map(name, background=[("active", CARD)], foreground=[("disabled", MUTED)],
+                      indicatorbackground=[("selected", ACCENT), ("pressed", ACCENT_DOWN)],
+                      indicatorforeground=[("selected", "#ffffff")])
+
+        style.configure("TButton", background=FIELD, foreground=TEXT, bordercolor=BORDER,
+                        lightcolor=FIELD, darkcolor=FIELD, padding=(10, 4), focuscolor=FIELD)
+        style.map("TButton", background=[("disabled", CARD), ("pressed", FIELD), ("active", BORDER)],
+                  foreground=[("disabled", MUTED)])
+        style.configure("Accent.TButton", background=ACCENT, foreground="#ffffff",
+                        bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT,
+                        font=self.fonts["button"], padding=(22, 9), focuscolor=ACCENT)
+        style.map("Accent.TButton",
+                  background=[("disabled", BORDER), ("pressed", ACCENT_DOWN), ("active", ACCENT_HOVER)],
+                  bordercolor=[("disabled", BORDER)], lightcolor=[("disabled", BORDER)],
+                  darkcolor=[("disabled", BORDER)], foreground=[("disabled", MUTED)])
+        style.configure("Big.TButton", font=self.fonts["button"], padding=(18, 9),
+                        background=CARD, lightcolor=CARD, darkcolor=CARD)
+        style.configure("Link.TButton", background=BG, foreground=MUTED, bordercolor=BG,
+                        lightcolor=BG, darkcolor=BG, padding=(0, 2), focuscolor=BG)
+        style.map("Link.TButton", background=[("active", BG), ("pressed", BG)],
+                  foreground=[("active", TEXT)])
+
+        style.configure("Horizontal.TProgressbar", troughcolor=FIELD, background=ACCENT,
+                        bordercolor=FIELD, lightcolor=ACCENT, darkcolor=ACCENT, thickness=10)
+
+        style.configure("Vertical.TScrollbar", background=CARD, troughcolor=FIELD,
+                        bordercolor=FIELD, arrowcolor=MUTED, lightcolor=CARD, darkcolor=CARD)
+
+    def _card(self, parent, title=None, subtitle=None):
+        card = ttk.Frame(parent, style="Card.TFrame", padding=(16, 10, 16, 12))
+        card.columnconfigure(1, weight=1)
+        if title:
+            ttk.Label(card, text=title, style="CardTitle.TLabel").grid(
+                row=0, column=0, columnspan=3, sticky="w")
+        if subtitle:
+            ttk.Label(card, text=subtitle, style="Muted.TLabel").grid(
+                row=1, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        return card
+
+    # --------------------------------------------------------------- sections
+
+    def _build_header(self, parent):
+        header = ttk.Frame(parent, style="App.TFrame")
+        if getattr(self, "_logo", None):
+            ttk.Label(header, image=self._logo, style="App.TLabel").pack(side="left", padx=(0, 12))
+        text = ttk.Frame(header, style="App.TFrame")
+        text.pack(side="left")
+        ttk.Label(text, text=APP_NAME, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(text, text="Upgrade your mp3 library to FLAC from Soulseek. Your mp3s are never touched.",
+                  style="Tagline.TLabel").pack(anchor="w")
+        return header
+
+    def _build_folders(self, parent):
+        card = self._card(parent, "Folders")
+        self._folder_row(card, 1, "mp3 folder", self.library,
+                         "Choose an album folder or a root folder of albums")
+        modes = ttk.Frame(card, style="Card.TFrame")
+        modes.grid(row=2, column=1, columnspan=2, sticky="w", padx=10, pady=(4, 0))
+        self.mode_buttons = [
+            ttk.Radiobutton(modes, text="Root folder (scan subfolders)", variable=self.mode,
+                            value="root"),
+            ttk.Radiobutton(modes, text="Single album", variable=self.mode, value="single"),
+        ]
+        for b in self.mode_buttons:
+            b.pack(side="left", padx=(0, 14))
+        self._folder_row(card, 3, "Output folder", self.output,
+                         "Choose where to save the FLAC downloads")
+        ttk.Label(card, text="FLAC files, the progress list and the skipped log go here.",
+                  style="Muted.TLabel").grid(row=4, column=1, columnspan=2, sticky="w", pady=(2, 0))
+        return card
+
+    def _build_options(self, parent):
+        card = self._card(parent, "Options")
+        card.columnconfigure(1, weight=0)
+        ttk.Label(card, text="Albums per batch").grid(row=1, column=0, sticky="w", pady=(8, 4))
+        self.batch_box = ttk.Combobox(card, textvariable=self.batch_size, state="readonly",
+                                      width=7, values=[str(n) for n in BATCH_CHOICES])
+        self.batch_box.grid(row=1, column=1, sticky="w", padx=(10, 0), pady=(8, 4))
+        ttk.Label(card, text="Match threshold").grid(row=2, column=0, sticky="w", pady=4)
+        self.threshold_box = ttk.Combobox(card, textvariable=self.threshold, state="readonly",
+                                          width=7, values=[f"{t}%" for t in THRESHOLD_CHOICES])
+        self.threshold_box.grid(row=2, column=1, sticky="w", padx=(10, 0), pady=4)
+        self.log_check = ttk.Checkbutton(card, text=f'Write "{SKIP_LOG}"', variable=self.write_log)
+        self.log_check.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(card, text="Pauses after each batch. Downloads that\nmatch below the threshold are skipped.",
+                  style="Muted.TLabel", justify="left").grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        return card
+
+    def _build_login(self, parent):
+        card = self._card(parent, "Soulseek login")
+        card.columnconfigure(1, weight=1)
+        ttk.Label(card, text="Username").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(card, textvariable=self.username).grid(
+            row=1, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
+        ttk.Label(card, text="Password").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(card, textvariable=self.password, show="•").grid(
+            row=2, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
+        ttk.Checkbutton(card, text="Remember password", variable=self.remember_password).grid(
+            row=3, column=1, sticky="w", padx=(10, 0), pady=(8, 0))
+        ttk.Label(card, text="No account? Any new username and password signs you up.",
+                  style="Muted.TLabel").grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        return card
+
+    def _build_advanced(self, parent):
+        wrap = ttk.Frame(parent, style="App.TFrame")
+        wrap.columnconfigure(0, weight=1)
+        self._advanced_open = False
+        self.advanced_toggle = ttk.Button(wrap, text="▸  Advanced", style="Link.TButton",
+                                          command=self._toggle_advanced)
+        self.advanced_toggle.grid(row=0, column=0, sticky="w")
+        card = self._card(wrap)
+        card.columnconfigure(1, weight=1)
+        ttk.Label(card, text="sockseek program").grid(row=0, column=0, sticky="w")
+        ttk.Entry(card, textvariable=self.sockseek).grid(row=0, column=1, sticky="ew", padx=10)
+        ttk.Button(card, text="Browse…", command=self._pick_sockseek).grid(row=0, column=2)
+        hint = ("Leave blank to use the built-in copy." if bundled_executable()
+                else "Leave blank to find it on your PATH.")
+        ttk.Label(card, text=hint, style="Muted.TLabel").grid(row=1, column=1, sticky="w", padx=10)
+        ttk.Label(card, text="Extra options").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(card, textvariable=self.sockseek_args).grid(
+            row=2, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=(8, 0))
+        self.advanced_card = card
+        return wrap
+
+    def _toggle_advanced(self):
+        self._advanced_open = not self._advanced_open
+        if self._advanced_open:
+            self.advanced_card.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+            self.advanced_toggle.configure(text="▾  Advanced")
+        else:
+            self.advanced_card.grid_remove()
+            self.advanced_toggle.configure(text="▸  Advanced")
+
+    def _build_controls(self, parent):
+        bar = ttk.Frame(parent, style="App.TFrame")
+        self.start_button = ttk.Button(bar, text="▶  Start", style="Accent.TButton",
+                                       command=lambda: self.start(True))
+        self.continue_button = ttk.Button(bar, text="Continue", style="Accent.TButton",
+                                          command=self.on_continue, state="disabled")
+        self.stop_button = ttk.Button(bar, text="■  Stop", style="Big.TButton",
+                                      command=self.on_stop, state="disabled")
+        self.scan_button = ttk.Button(bar, text="Scan only", style="Big.TButton",
+                                      command=lambda: self.start(False))
+        self.start_button.pack(side="left")
+        self.continue_button.pack(side="left", padx=(10, 0))
+        self.stop_button.pack(side="left", padx=(10, 0))
+        self.scan_button.pack(side="right")
+        return bar
+
+    def _build_progress(self, parent):
+        card = self._card(parent, "Progress")
+        card.columnconfigure(0, weight=1)
+        card.columnconfigure(1, weight=0)
+        card.rowconfigure(5, weight=1)
+        ttk.Label(card, textvariable=self.status, style="Status.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(card, textvariable=self.current, style="Current.TLabel").grid(
+            row=2, column=0, sticky="w")
+        self.bar = ttk.Progressbar(card, mode="determinate", style="Horizontal.TProgressbar")
+        self.bar.grid(row=3, column=0, sticky="ew", pady=(6, 10))
+
+        tiles = ttk.Frame(card, style="Card.TFrame")
+        tiles.grid(row=4, column=0, sticky="ew")
+        for i, (key, name, colour) in enumerate(STAT_TILES):
+            tiles.columnconfigure(i, weight=1, uniform="tile")
+            tile = ttk.Frame(tiles, style="Stat.TFrame", padding=(12, 8))
+            tile.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            ttk.Label(tile, textvariable=self.stats[key], style="StatValue.TLabel",
+                      foreground=colour).pack(anchor="w")
+            ttk.Label(tile, text=name, style="StatName.TLabel").pack(anchor="w")
+
+        logbox = ttk.Frame(card, style="Card.TFrame")
+        logbox.grid(row=5, column=0, sticky="nsew", pady=(10, 0))
+        logbox.columnconfigure(0, weight=1)
+        logbox.rowconfigure(0, weight=1)
+        self.log_view = tk.Text(
+            logbox, height=4, wrap="word", state="disabled", bg=FIELD, fg="#c9d5f5",
+            insertbackground=TEXT, relief="flat", borderwidth=0, highlightthickness=1,
+            highlightbackground=BORDER, highlightcolor=BORDER, padx=10, pady=8,
+            font=self.fonts["mono"])
+        self.log_view.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(logbox, orient="vertical", command=self.log_view.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.log_view.configure(yscrollcommand=scroll.set)
+        for tag, colour in (("done", GOOD), ("skipped", WARN), ("bad", BAD), ("head", TEXT)):
+            self.log_view.tag_configure(tag, foreground=colour)
+        return card
+
     def _folder_row(self, frame, row, label, var, title):
-        ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=3)
-        ttk.Entry(frame, textvariable=var).grid(row=row, column=1, sticky="ew", padx=6)
-        ttk.Button(frame, text="Browse...",
+        ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(frame, textvariable=var).grid(row=row, column=1, sticky="ew", padx=10, pady=(8, 0))
+        ttk.Button(frame, text="Browse…",
                    command=lambda: var.set(filedialog.askdirectory(title=title) or var.get())
-                   ).grid(row=row, column=2)
-        return row + 1
+                   ).grid(row=row, column=2, pady=(8, 0))
 
     def _pick_sockseek(self):
         chosen = filedialog.askopenfilename(title="Find the sockseek program")
         if chosen:
             self.sockseek.set(chosen)
 
-    # Thread-safe UI updates: the worker puts messages, the UI thread applies them.
+    # ------------------------------------------------- worker <-> UI messages
+
     def post(self, kind, value=None):
+        """Thread-safe UI update: the worker posts, the UI thread applies."""
         self.messages.put((kind, value))
+
+    def _append_log(self, text):
+        stripped = text.strip()
+        tag = None
+        if stripped.startswith("Done:"):
+            tag = "done"
+        elif stripped.startswith("Skipped:"):
+            tag = "skipped"
+        elif stripped.startswith("Not upgraded:"):
+            tag = "bad"
+        elif stripped.startswith("["):
+            tag = "head"
+        self.log_view.configure(state="normal")
+        self.log_view.insert("end", text + "\n", tag)
+        self.log_view.see("end")
+        self.log_view.configure(state="disabled")
 
     def _drain(self):
         try:
             while True:
                 kind, value = self.messages.get_nowait()
                 if kind == "log":
-                    self.log_view.configure(state="normal")
-                    self.log_view.insert("end", value + "\n")
-                    self.log_view.see("end")
-                    self.log_view.configure(state="disabled")
+                    self._append_log(value)
                 elif kind == "status":
                     self.status.set(value)
+                elif kind == "current":
+                    self.current.set(value)
                 elif kind == "progress":
                     done, total = value
-                    self.bar.configure(maximum=total, value=done)
+                    self.bar.configure(maximum=max(total, 1), value=done)
+                elif kind == "stats":
+                    for key, number in value.items():
+                        self.stats[key].set(str(number))
                 elif kind == "paused":
                     self.continue_button.configure(state="normal")
                     self.status.set(f"Paused after a batch of {value}. Click Continue when ready.")
+                    self.current.set("")
                 elif kind == "finished":
                     self._set_running(False)
+                    self.current.set("")
                 elif kind == "error":
                     self._set_running(False)
                     self.status.set(value)
-                    messagebox.showerror("FLAC Soul Brother", value)
+                    messagebox.showerror(APP_NAME, value)
         except queue.Empty:
             pass
         self.root.after(100, self._drain)
+
+    def _post_stats(self):
+        counts = self.run.progress.counts() if self.run and self.run.progress else {}
+        self.post("stats", {
+            "done": counts.get(prog.DONE, 0),
+            "skipped": counts.get(prog.SKIPPED, 0),
+            "missing": counts.get(prog.NOT_FOUND, 0) + counts.get(prog.FAILED, 0),
+            "left": counts.get(prog.PENDING, 0),
+        })
 
     def _set_running(self, running):
         state = "disabled" if running else "normal"
@@ -201,6 +438,8 @@ class App:
         self.stop_button.configure(state="normal" if running else "disabled")
         if not running:
             self.continue_button.configure(state="disabled")
+
+    # ------------------------------------------------------------------- run
 
     def read_settings(self) -> Settings:
         library = resolve_folder(self.library.get())
@@ -224,7 +463,7 @@ class App:
             if download:
                 if not (self.username.get().strip() and self.password.get()):
                     if not messagebox.askyesno(
-                        "FLAC Soul Brother",
+                        APP_NAME,
                         "No Soulseek username and password entered. Continue anyway? "
                         "(Only works if sockseek already has a login in its config file.)"):
                         return
@@ -233,7 +472,7 @@ class App:
                     lambda line: self.post("log", line),
                     self.username.get().strip(), self.password.get())
         except ValueError as err:
-            messagebox.showerror("FLAC Soul Brother", str(err))
+            messagebox.showerror(APP_NAME, str(err))
             return
         self._save()
         self.stop_requested = False
@@ -245,18 +484,27 @@ class App:
 
     def _work(self, settings, downloader):
         try:
-            run = Run(settings, log=lambda text: self.post("log", text))
+            self.run = run = Run(settings, log=lambda text: self.post("log", text))
+            self.post("status", "Scanning your mp3 folder…")
             remaining = run.scan()
+            self._post_stats()
             if downloader is None or not remaining:
                 self.post("status", f"Scan finished. {len(remaining)} albums still to do.")
             else:
                 self.post("progress", (0, len(remaining)))
-                self.post("status", f"Upgrading {len(remaining)} albums...")
+                self.post("status", f"Upgrading {len(remaining)} albums…")
+
+                def album_done(done, total):
+                    self.post("progress", (done, total))
+                    self._post_stats()
+
                 run.download_all(
                     remaining, downloader,
                     wait_to_continue=self._wait_for_continue,
                     should_stop=lambda: self.stop_requested,
-                    on_album=lambda done, total: self.post("progress", (done, total)),
+                    on_album=album_done,
+                    on_album_start=lambda row: self.post(
+                        "current", f"Now: {row['album_artist']} – {row['album']}"),
                 )
                 self.post("status", "Stopped. Progress is saved." if self.stop_requested
                           else "Finished.")
@@ -272,20 +520,23 @@ class App:
 
     def on_continue(self):
         self.continue_button.configure(state="disabled")
-        self.status.set("Continuing...")
+        self.status.set("Continuing…")
         self.continue_event.set()
 
     def on_stop(self):
         self.stop_requested = True
-        self.status.set("Stopping after the current album...")
+        self.status.set("Stopping after the current album…")
         self.continue_event.set()  # release a paused run so it can stop
 
+    # ---------------------------------------------------- icon, settings, about
+
     def _set_window_icon(self):
-        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-        icon = base / "assets" / "icon.png"
+        icon = _base_dir() / "assets" / "icon.png"
         if icon.exists():
             try:
-                self._icon = tk.PhotoImage(file=str(icon)).subsample(8)  # 1024 -> 128 px
+                full = tk.PhotoImage(file=str(icon))
+                self._icon = full.subsample(8)   # 128 px for the window/taskbar
+                self._logo = full.subsample(16)  # 64 px for the header
                 self.root.iconphoto(True, self._icon)
             except tk.TclError:
                 pass  # an icon is nice to have, never worth failing over
@@ -301,19 +552,17 @@ class App:
                 except tk.TclError:
                     pass
 
-
     def _save(self):
         settings_store.save({name: getattr(self, name).get() for name in SAVED_FIELDS},
                             self.settings_file)
-
 
     def show_about(self):
         version_file = bundled_dir() / "VERSION"
         sockseek = (version_file.read_text().strip() if version_file.exists()
                     else "sockseek is not bundled in this copy.")
         messagebox.showinfo(
-            "About FLAC Soul Brother",
-            f"FLAC Soul Brother {__version__}\n\n"
+            f"About {APP_NAME}",
+            f"{APP_NAME} {__version__}\n\n"
             "Includes sockseek by fiso64, used unmodified to search and download "
             "from Soulseek. sockseek is licensed under the GNU AGPL v3; its license "
             "is in the vendor/sockseek folder of this app, and its source code is at "
@@ -323,6 +572,8 @@ class App:
 
 def launch() -> int:
     root = tk.Tk()
+    height = min(940, root.winfo_screenheight() - 80)
+    root.geometry(f"860x{height}")
     app = App(root)
     root.protocol("WM_DELETE_WINDOW", lambda: (app._save(), root.destroy()))
     root.mainloop()
