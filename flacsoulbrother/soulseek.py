@@ -6,6 +6,7 @@ it is looked for on your PATH. The Soulseek login comes from the app's login
 fields, or from sockseek's own config file (``~/.config/sockseek/sockseek.conf``).
 """
 
+import json
 import os
 import re
 import shlex
@@ -16,7 +17,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import List, Optional
 
 CANDIDATES = ("sockseek", "sldl")
@@ -51,6 +52,74 @@ TIME_LIMIT_CHOICES = [5, 10, 15, 20, 30, 45, 60, 0]  # minutes
 DEFAULT_TIME_LIMIT = 10
 
 
+@dataclass
+class Candidate:
+    """One search result: a folder (album search) or a file (song search) that
+    a Soulseek user shares. Nothing has been downloaded yet."""
+    user: str
+    files: List[PurePosixPath]  # FLAC paths as the user shares them, "/"-separated
+    link: str                   # slsk:// link that downloads exactly this folder or file
+    images: List[PurePosixPath] = field(default_factory=list)  # cover art in the folder
+
+    def file_link(self, path: PurePosixPath) -> str:
+        return f"slsk://{self.user}/{path}"
+
+    def cover(self) -> Optional[PurePosixPath]:
+        """The folder's cover image: one named cover/folder/front, else the first."""
+        for image in self.images:
+            if re.search(r"cover|folder|front", image.stem, re.I):
+                return image
+        return self.images[0] if self.images else None
+
+
+def common_folder(files: List[PurePosixPath]) -> PurePosixPath:
+    """The deepest folder all the files share. Done by hand rather than with
+    os.path.commonpath, which would use backslashes on Windows."""
+    common = files[0].parent.parts
+    for f in files[1:]:
+        parts = f.parent.parts
+        n = 0
+        while n < min(len(common), len(parts)) and common[n] == parts[n]:
+            n += 1
+        common = common[:n]
+    return PurePosixPath(*common) if common else PurePosixPath(".")
+
+
+def parse_search_results(text: str) -> List[Candidate]:
+    """Read the JSON that ``sockseek --print json-all`` prints, best result first.
+    Album searches give a folder of "Files" per result, song searches one "File"."""
+    data = None
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("["):
+            try:
+                data = json.loads(line)
+                break
+            except ValueError:
+                continue
+    if not isinstance(data, list):
+        raise ValueError("sockseek didn't print any search results")
+    found = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        user = ((item.get("User") or {}).get("Username") or "").strip()
+        entries = item.get("Files") or ([item["File"]] if item.get("File") else [])
+        names = [str(e.get("Filename") or "") for e in entries if isinstance(e, dict)]
+        paths = [PurePosixPath(n.replace("\\", "/")) for n in names if n]
+        files = [p for p in paths if p.suffix.lower() == ".flac"]
+        images = [p for p in paths if p.suffix.lower() in (".jpg", ".jpeg", ".png")]
+        if not user or not files:
+            continue
+        if item.get("Files") is not None:  # a folder: link to the folder all files share
+            folder = str(common_folder(files))
+            link = f"slsk://{user}/{folder}/"
+        else:
+            link = f"slsk://{user}/{files[0]}"
+        found.append(Candidate(user, files, link, images))
+    return found
+
+
 def describe_time_limit(minutes: int) -> str:
     return "No limit" if not minutes else f"{minutes} min"
 
@@ -70,6 +139,7 @@ class Result:
     files: List[Path] = field(default_factory=list)  # FLAC files downloaded
     error: str = ""
     timed_out: bool = False  # sockseek was stopped for taking too long
+    no_match: bool = False   # nothing in the search results was worth downloading
     cancelled: bool = False  # sockseek was stopped because the run was stopped
 
 
@@ -161,6 +231,9 @@ class SockseekDownloader:
         self._cancel = threading.Event()
         self._proc: Optional[subprocess.Popen] = None
 
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
     def cancel(self) -> None:
         """Stop the download that's running now (the Stop button), and any after it."""
         self._cancel.set()
@@ -192,6 +265,54 @@ class SockseekDownloader:
             cmd += ["--user", self.username, "--pass", self.password]
         return cmd + self.extra_args
 
+    def search(self, artist: str, album: str, song: bool = False) -> List[Candidate]:
+        """List what Soulseek offers for an album (or a song) without downloading
+        anything. Raises ValueError if sockseek can't list results (e.g. old sldl)."""
+        if Path(self.executable).stem.lower() == "sldl":
+            raise ValueError("sldl 2.x can't list search results")
+        if self._cancel.is_set():
+            return []
+        lines: List[str] = []
+        # --no-browse-folder: score the files the search returned, rather than
+        # asking every result's owner for a full folder listing.
+        cmd = self.command(artist, album, Path("."), song=song) + [
+            "--print", "json-all", "--no-browse-folder"]
+        returncode, timed_out = self._run(cmd, capture=lines)
+        if timed_out:
+            raise ValueError(f"search timed out after {self.time_limit / 60:g} min")
+        return parse_search_results("\n".join(lines))
+
+    def download_link(self, link: str, target: Path) -> Result:
+        """Download exactly one search result (a folder or a file) into ``target``."""
+        cmd = [self.executable, link, "-p", str(target), "--no-write-index", *STALL_OPTIONS]
+        if self.username and self.password:
+            cmd += ["--user", self.username, "--pass", self.password]
+        return self._download(cmd + self.extra_args, target)
+
+    def download_files(self, candidate: Candidate, files: List[PurePosixPath],
+                       target: Path) -> Result:
+        """Download only some files of a search result (my songs, plus its cover
+        image) in a single sockseek run, instead of the whole folder."""
+        if len({f.name.lower() for f in files}) < len(files):
+            # Same name in two disc folders: they'd overwrite each other, so take the folder.
+            return self.download_link(candidate.link, target)
+        wanted = list(files) + ([candidate.cover()] if candidate.cover() else [])
+        target.mkdir(parents=True, exist_ok=True)
+        listing = target.parent / f"{target.name}.links.txt"
+        listing.write_text("".join(f'"{candidate.file_link(f)}"\n' for f in wanted),
+                           encoding="utf-8")
+        cmd = [self.executable, str(listing), "--input-type", "list", "-p", str(target),
+               "--no-write-index", *STALL_OPTIONS]
+        if self.username and self.password:
+            cmd += ["--user", self.username, "--pass", self.password]
+        try:
+            return self._download(cmd + self.extra_args, target)
+        finally:
+            try:
+                listing.unlink()
+            except OSError:
+                pass
+
     def download(self, artist: str, album: str, target: Path) -> Result:
         """Download one album into ``target`` (an empty staging folder). Success is
         judged by FLAC files actually landing there, not by the exit code alone."""
@@ -220,11 +341,12 @@ class SockseekDownloader:
             return Result(flacs)
         return Result([], f"no FLAC found (exit code {returncode})")
 
-    def _run(self, cmd: List[str]):
+    def _run(self, cmd: List[str], capture: Optional[List[str]] = None):
         """Run sockseek, stopping it once it passes the time limit. Returns
-        (exit code, whether it timed out)."""
+        (exit code, whether it timed out). With ``capture``, every output line is
+        also kept there, and search-result JSON isn't echoed to the log."""
         kwargs = dict(stdin=subprocess.DEVNULL)
-        if self.on_output is not None:
+        if self.on_output is not None or capture is not None:
             kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                           errors="replace", **hidden_window_kwargs())
         if sys.platform != "win32":
@@ -232,8 +354,9 @@ class SockseekDownloader:
         proc = subprocess.Popen(cmd, **kwargs)
         self._proc = proc
         reader = None
-        if self.on_output is not None:
-            reader = threading.Thread(target=self._forward, args=(proc.stdout,), daemon=True)
+        if proc.stdout is not None:
+            reader = threading.Thread(target=self._forward, args=(proc.stdout, capture),
+                                      daemon=True)
             reader.start()
         deadline = time.monotonic() + self.time_limit if self.time_limit else None
         timed_out = False
@@ -262,11 +385,15 @@ class SockseekDownloader:
                 proc.stdout.close()
         return proc.returncode, timed_out
 
-    def _forward(self, stream) -> None:
+    def _forward(self, stream, capture: Optional[List[str]] = None) -> None:
         try:
             for line in stream:
+                if capture is not None:
+                    capture.append(line)
+                    if line.lstrip().startswith(("[{", "[]")):
+                        continue  # the search results: summarised by the app instead
                 if line.strip():
-                    self.on_output("    " + line.rstrip())
+                    (self.on_output or print)("    " + line.rstrip())
         except (OSError, ValueError):
             pass  # the pipe was closed because sockseek was stopped
 

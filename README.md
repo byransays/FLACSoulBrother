@@ -23,24 +23,31 @@ never changed. The FLAC copies are saved to a separate output folder.
    `skipped_low_match`) and match score is saved after every album. If you run
    again, `done` albums are skipped and everything else is tried again, so
    nothing is missed. New albums added to the library are picked up too.
-3. **Downloads each album as FLAC** with [sockseek](https://github.com/fiso64/sockseek)
-   (formerly `sldl`). It downloads into a temporary `.incoming` folder first.
-   It goes for the **highest-quality FLAC on offer**: 24-bit and 88.2 kHz+
-   (hi-res) copies rank above 16-bit/44.1 kHz ones, and CD-quality FLAC is still
-   used when that's all there is. The quality you got (e.g. `24-bit/96kHz`) is
+3. **Checks the search results before downloading.** For each album it runs
+   one Soulseek search with [sockseek](https://github.com/fiso64/sockseek)
+   (formerly `sldl`) and scores every FLAC result against your album, from 0
+   to 100%, using the file and folder names. The score weighs the artist and
+   album name (30%), the track titles (50%) and the track count (20%). If no
+   result reaches the **match threshold**, nothing is downloaded: the album is
+   listed in `skipped files.log` (which you can turn off) and tried again next
+   run. Among the results that pass, the one with the most of your songs wins,
+   and sockseek's quality ranking breaks ties: 24-bit and 88.2 kHz+ (hi-res)
+   above 16-bit/44.1 kHz, with CD-quality FLAC still used when that's all
+   there is.
+4. **Downloads only your songs.** From the chosen folder, only the FLACs that
+   match one of your mp3s are fetched, plus its cover image, all in one go.
+   Songs on the album that you don't have aren't downloaded at all, and songs
+   upgraded on an earlier run aren't fetched again. Files land in a temporary
+   `.incoming` folder and are checked again (tags and all) before they're
+   kept, as a safety net. The quality you got (e.g. `24-bit/96kHz`) is
    recorded in the progress file.
-4. **Scores the match** against your original album, from 0 to 100%. The score
-   weighs the artist and album name (30%), the track titles (50%) and the track
-   count (20%). Downloads below the **match threshold** are deleted and listed
-   in `skipped files.log`, which you can turn off.
 5. **Replaces your songs 1:1.** Each of your mp3s is paired with one FLAC,
    which is saved in `Output/Artist/Album/` under the mp3's own file name
-   (for example `03 Song.flac`), along with the cover art. Songs on the album
-   that you don't have aren't kept. If a folder holds only part of an album
-   (going by "3/12"-style track numbers, or 3 songs or fewer when the tags
-   don't say), those songs are fetched one by one instead of downloading the
-   whole album. Songs that weren't found leave the album marked `partial`, and
-   they're tried again on the next run.
+   (for example `03 Song.flac`), along with the cover art. If a folder holds
+   only part of an album and no album folder has those songs, each song is
+   searched for on its own, and only a file whose title matches is fetched.
+   Songs that weren't found leave the album marked `partial`, and they're
+   tried again on the next run.
 6. **Pauses after each batch** of albums until you click **Continue**.
    **Never hangs on a stuck download.** Stalled transfers are dropped sooner,
    and an album that takes longer than the **Time limit per album** (default

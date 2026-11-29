@@ -686,3 +686,163 @@ def test_time_limit_text():
     assert parse_time_limit("No limit") == 0
     with pytest.raises(ValueError):
         parse_time_limit("soon")
+
+
+# Checking matches before downloading
+
+from pathlib import PurePosixPath
+
+from flacsoulbrother.soulseek import Candidate, parse_search_results
+
+
+def test_search_results_are_read_from_sockseek_json():
+    text = ("[cli] Logging in\n[002] Searching\n"
+            '[{"User":{"Username":"bob"},"Files":['
+            '{"Filename":"@@x\\\\Music\\\\A - B\\\\01 One.flac"},'
+            '{"Filename":"@@x\\\\Music\\\\A - B\\\\cover.jpg"},'
+            '{"Filename":"@@x\\\\Music\\\\A - B\\\\02 Two.flac"}]},'
+            '{"User":{"Username":"amy"},"File":{"Filename":"Songs\\\\03 Three.flac"}}]\n')
+    album, song = parse_search_results(text)
+    assert album.user == "bob" and [f.name for f in album.files] == ["01 One.flac", "02 Two.flac"]
+    assert album.link == "slsk://bob/@@x/Music/A - B/"
+    assert album.cover().name == "cover.jpg"
+    from flacsoulbrother.soulseek import common_folder
+    assert str(common_folder([PurePosixPath("a/b/CD1/1.flac"), PurePosixPath("a/b/CD2/1.flac")])) == "a/b"
+    assert song.link == "slsk://amy/Songs/03 Three.flac"
+    with pytest.raises(ValueError):
+        parse_search_results("[cli] Login failed")
+
+
+class SearchingDownloader:
+    """Offers search results; records what gets downloaded."""
+
+    def __init__(self, results):
+        self.results = results
+        self.searches, self.downloads = [], []
+
+    def search(self, artist, album, song=False):
+        self.searches.append((artist, album, song))
+        return self.results.get(album, [])
+
+    def _write(self, files, target):
+        target.mkdir(parents=True, exist_ok=True)
+        out = []
+        for f in files:
+            (target / f.name).write_bytes(b"")
+            out.append(target / f.name)
+        return Result(out)
+
+    def download_link(self, link, target):
+        c = next(c for cs in self.results.values() for c in cs if c.link == link)
+        self.downloads.append([f.name for f in c.files])
+        return self._write(c.files, target)
+
+    def download_files(self, candidate, files, target):
+        self.downloads.append([f.name for f in files])
+        return self._write(files, target)
+
+    def download(self, *a):
+        raise AssertionError("should not fall back to a blind download")
+
+    download_track = download
+
+
+def folder(user, name, songs):
+    files = [PurePosixPath(f"Music/{name}/{s}.flac") for s in songs]
+    return Candidate(user, files, f"slsk://{user}/Music/{name}/")
+
+
+def test_poor_matches_are_skipped_without_downloading(tmp_path):
+    from flacsoulbrother.workflow import Run, Settings, SKIP_LOG
+    library = tmp_path / "Music"
+    (library / "Artist A" / "First").mkdir(parents=True)
+    for i in range(1, 6):  # a whole album, not a few songs
+        (library / "Artist A" / "First" / f"0{i} Song {i}.mp3").write_bytes(b"")
+    out = tmp_path / "out"
+    out.mkdir()
+    d = SearchingDownloader({"First": [folder("u", "Somebody - Other", ["01 Intro", "02 Outro"])]})
+    run = Run(Settings(library, out, batch_size=50), log=lambda t: None)
+    run.download_all(run.scan(), d, lambda n: True)
+    assert d.downloads == [] and len(d.searches) == 1
+    row = read_progress(out)["First"]
+    assert row["status"] == prog.SKIPPED and "search result" in row["last_error"]
+    assert "Artist A - First" in (out / SKIP_LOG).read_text()
+
+
+def test_only_my_songs_are_downloaded_from_the_best_match(library, tmp_path):
+    from flacsoulbrother.workflow import Run, Settings
+    out = tmp_path / "out"
+    out.mkdir()
+    d = SearchingDownloader({"First": [
+        folder("bad", "Nope - Nothing", ["01 Zzz", "02 Yyy"]),
+        folder("good", "Artist A - First", ["01 Song", "02 Song", "03 Bonus", "04 Remix"]),
+    ]})
+    run = Run(Settings(library, out, batch_size=50, threshold=50), log=lambda t: None)
+    run.download_all([r for r in run.scan() if r["album"] == "First"], d, lambda n: True)
+    assert len(d.searches) == 1
+    assert len(d.downloads) == 1 and "03 Bonus.flac" not in d.downloads[0]
+    assert read_progress(out)["First"]["status"] == prog.DONE
+
+
+def test_songs_upgraded_earlier_are_not_fetched_again(library, tmp_path):
+    from flacsoulbrother.workflow import Run, Settings
+    out = tmp_path / "out"
+    (out / "Artist A" / "First").mkdir(parents=True)
+    (out / "Artist A" / "First" / "01 Song.flac").write_bytes(b"")
+    (out / "Artist A" / "First" / "02 Song.flac").write_bytes(b"")
+    d = SearchingDownloader({})
+    run = Run(Settings(library, out, batch_size=50), log=lambda t: None)
+    run.download_all([r for r in run.scan() if r["album"] == "First"], d, lambda n: True)
+    assert d.searches == [] and d.downloads == []
+    assert read_progress(out)["First"]["status"] == prog.DONE
+
+
+@pytest.fixture
+def real_sockseek():
+    from flacsoulbrother.soulseek import bundled_executable
+    exe = bundled_executable()
+    if not exe:
+        pytest.skip("sockseek isn't in vendor/ (run packaging/fetch_sockseek.py)")
+    return exe
+
+
+def test_real_sockseek_downloads_only_matching_songs(real_sockseek, tmp_path):
+    """End to end with sockseek's offline mock mode: search, score, then fetch
+    only my two songs and the cover from a four-song folder."""
+    from flacsoulbrother.workflow import Run, Settings
+    import os
+    mock = tmp_path / "mock"
+    good = mock / "Artist A - First (2001) [FLAC]"
+    good.mkdir(parents=True)
+    for name in ["01 Song One", "02 Song Two", "03 Bonus", "04 Remix"]:
+        (good / f"{name}.flac").write_bytes(os.urandom(2000))
+    (good / "cover.jpg").write_bytes(os.urandom(500))
+    lib = tmp_path / "Music" / "Artist A" / "First"
+    lib.mkdir(parents=True)
+    for name in ["01 Song One", "02 Song Two"]:
+        (lib / f"{name}.mp3").write_bytes(b"")
+    out = tmp_path / "out"
+    out.mkdir()
+    lines = []
+    d = SockseekDownloader(real_sockseek, f'--mock-files-dir "{mock}" --mock-files-no-read-tags',
+                           on_output=lines.append, username="x", password="y", time_limit=60)
+    run = Run(Settings(tmp_path / "Music", out, batch_size=50, threshold=50), log=lines.append)
+    run.download_all(run.scan(), d, lambda n: True)
+    got = sorted(p.name for p in (out / "Artist A" / "First").iterdir())
+    assert got == ["01 Song One.flac", "02 Song Two.flac", "cover.jpg"], "\n".join(lines)
+    assert any("leaving 2 songs you don't have" in line for line in lines)
+
+
+def test_failed_search_falls_back_to_a_normal_download(library, tmp_path):
+    from flacsoulbrother.workflow import Run, Settings
+    out = tmp_path / "out"
+    out.mkdir()
+
+    class NoSearch(FakeDownloader):
+        def search(self, *a, **k):
+            raise ValueError("sldl 2.x can't list search results")
+
+    d = NoSearch()
+    run = Run(Settings(library, out, batch_size=50), log=lambda t: None)
+    run.download_all([r for r in run.scan() if r["album"] == "First"], d, lambda n: True)
+    assert d.calls == [("Artist A", "First")]
