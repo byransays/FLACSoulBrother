@@ -1,0 +1,24 @@
+{
+  "version": "3.0.6",
+  "license": "AGPL-3.0",
+  "homepage": "https://github.com/fiso64/sockseek",
+  "source": "https://github.com/fiso64/sockseek/archive/refs/tags/v3.0.6.tar.gz",
+  "assets": {
+    "windows-x64": {
+      "url": "https://github.com/fiso64/sockseek/releases/download/v3.0.6/sockseek_3.0.6_win-x64.zip",
+      "sha256": "aa965bdf3bc9b04757380889e1ce96ce1d57fdf89423fb3f7ebf378e469e66c4"
+    },
+    "macos-arm64": {
+      "url": "https://github.com/fiso64/sockseek/releases/download/v3.0.6/sockseek_3.0.6_osx-arm64.tar.gz",
+      "sha256": "b7b9602b3ea0d8724b2a4dd1370c97f2f1f7175f901e7088dad714352c4926d9"
+    },
+    "macos-x64": {
+      "url": "https://github.com/fiso64/sockseek/releases/download/v3.0.6/sockseek_3.0.6_osx-x64.tar.gz",
+      "sha256": "6211374e1fca1f0b0bb4bfc6395e493c5969416e116a976f87bac4bdb99320fd"
+    },
+    "linux-x64": {
+      "url": "https://github.com/fiso64/sockseek/releases/download/v3.0.6/sockseek_3.0.6_linux-x64.tar.gz",
+      "sha256": "91d7d14fa1293afe94ccb0299e0103f8477a558223f62f4027f5712e4bbf521a"
+    }
+  }
+}

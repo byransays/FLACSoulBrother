@@ -28,26 +28,53 @@ never changed. The FLAC copies are saved to a separate output folder.
    `skipped files.log`, which you can turn off.
 5. **Pauses after each batch** of albums until you click **Continue**.
 
-## Setup
+## Download (desktop app)
 
-1. Install Python 3.9 or newer. Then, in this folder, run:
+Download the file for your computer from the
+[Releases page](https://github.com/byransays/FLACSoulUpgrade/releases). The
+Soulseek downloader (sockseek) is built in, so there's nothing else to install.
+
+| Computer | File |
+| --- | --- |
+| Windows | `FLAC-Soul-Upgrade-windows-x64.zip`. Unzip it and run `FLAC Soul Upgrade.exe`. |
+| Mac (Apple Silicon) | `FLAC-Soul-Upgrade-macos-arm64.zip`. Unzip it and open `FLAC Soul Upgrade.app`. |
+| Mac (Intel) | `FLAC-Soul-Upgrade-macos-x64.zip` |
+| Linux | `FLAC-Soul-Upgrade-linux-x64.tar.gz`. Extract it and run `FLAC Soul Upgrade`. |
+
+The app isn't code-signed yet, so the first launch shows a warning:
+
+- **Windows:** on the "Windows protected your PC" screen, click **More info**, then **Run anyway**.
+- **Mac:** right-click the app and choose **Open**, then click **Open** again.
+  If macOS says the app is damaged, run
+  `xattr -dr com.apple.quarantine "/path/to/FLAC Soul Upgrade.app"` in Terminal.
+
+Enter your Soulseek username and password in the app. If you don't have an
+account, any new username and password creates one on first login.
+
+To make a new release, push a tag such as `v0.2.0`. GitHub Actions then builds
+all four downloads and publishes them, along with the sockseek source code.
+
+## Running from source
+
+1. Install Python 3.9 or newer (with Tk). Then, in this folder, run:
 
    ```
    pip install .
+   python packaging/fetch_sockseek.py
    ```
 
-2. Download sockseek from its [releases page](https://github.com/fiso64/sockseek/releases)
-   and put it on your PATH. You can also point the app at it with the "Program"
-   field, or with `--sockseek`.
-3. Put your Soulseek login in sockseek's config file,
-   `~/.config/sockseek/sockseek.conf`:
+   The second command downloads sockseek for your computer into `vendor/` and
+   checks it against a pinned checksum. If you prefer, you can install sockseek
+   yourself and put it on your PATH instead.
+
+2. To build the desktop app yourself:
 
    ```
-   username = your-name
-   password = your-password
+   pip install pyinstaller
+   pyinstaller packaging/flacsoulupgrade.spec
    ```
 
-   Or enter `--user NAME --pass PASS` under "Extra options".
+   The app is written to `dist/`.
 
 ## Run it
 
@@ -81,6 +108,11 @@ python -m flacsoulupgrade ~/Music/Artist/Album --single -o ~/FLAC -b 1
 ```
 
 Run `python -m flacsoulupgrade --help` to see every option.
+
+## Licenses
+
+The app bundles sockseek, which is licensed under the AGPL-3.0. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Tests
 

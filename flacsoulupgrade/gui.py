@@ -8,15 +8,22 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from flacsoulupgrade import __version__, settings_store
 from flacsoulupgrade.library import resolve_folder, resolve_output_folder
+from flacsoulupgrade.soulseek import bundled_dir, bundled_executable
 from flacsoulupgrade.workflow import (
     DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, make_downloader,
 )
 
 
+SAVED_FIELDS = ("library", "output", "mode", "batch_size", "threshold", "write_log",
+                "sockseek", "sockseek_args", "username", "password", "remember_password")
+
+
 class App:
-    def __init__(self, root: tk.Tk, downloader_factory=make_downloader):
+    def __init__(self, root: tk.Tk, downloader_factory=make_downloader, settings_file=None):
         self.root = root
+        self.settings_file = settings_file
         self.downloader_factory = downloader_factory
         self.messages = queue.Queue()
         self.continue_event = threading.Event()
@@ -39,6 +46,16 @@ class App:
         self.write_log = tk.BooleanVar(value=True)
         self.sockseek = tk.StringVar()
         self.sockseek_args = tk.StringVar()
+        self.username = tk.StringVar()
+        self.password = tk.StringVar()
+        self.remember_password = tk.BooleanVar(value=False)
+        self._load_saved()
+
+        menubar = tk.Menu(root)
+        help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(label="About and licenses", command=self.show_about)
+        menubar.add_cascade(label="Help", menu=help_menu)
+        root.config(menu=menubar)
 
         row = 0
         row = self._folder_row(frame, row, "mp3 folder", self.library,
@@ -74,14 +91,29 @@ class App:
         self.log_check.grid(row=row, column=1, sticky="w", pady=3)
         row += 1
 
-        advanced = ttk.LabelFrame(frame, text="Soulseek (sockseek)", padding=8)
-        advanced.grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
+        login = ttk.LabelFrame(frame, text="Soulseek login", padding=8)
+        login.grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
+        login.columnconfigure(1, weight=1)
+        ttk.Label(login, text="Username").grid(row=0, column=0, sticky="w")
+        ttk.Entry(login, textvariable=self.username).grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Label(login, text="Password").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Entry(login, textvariable=self.password, show="*").grid(
+            row=1, column=1, sticky="ew", padx=6, pady=(4, 0))
+        ttk.Checkbutton(login, text="Remember password", variable=self.remember_password).grid(
+            row=2, column=1, sticky="w", padx=6)
+        ttk.Label(login, text="No account? Any new username and password signs you up.",
+                  foreground="gray").grid(row=3, column=1, sticky="w", padx=6)
+        row += 1
+
+        advanced = ttk.LabelFrame(frame, text="Advanced", padding=8)
+        advanced.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(0, 6))
         advanced.columnconfigure(1, weight=1)
-        ttk.Label(advanced, text="Program").grid(row=0, column=0, sticky="w")
+        ttk.Label(advanced, text="sockseek program").grid(row=0, column=0, sticky="w")
         ttk.Entry(advanced, textvariable=self.sockseek).grid(row=0, column=1, sticky="ew", padx=6)
         ttk.Button(advanced, text="Browse...", command=self._pick_sockseek).grid(row=0, column=2)
-        ttk.Label(advanced, text="Leave blank to find it automatically.",
-                  foreground="gray").grid(row=1, column=1, sticky="w", padx=6)
+        hint = ("Leave blank to use the built-in copy." if bundled_executable()
+                else "Leave blank to find it on your PATH.")
+        ttk.Label(advanced, text=hint, foreground="gray").grid(row=1, column=1, sticky="w", padx=6)
         ttk.Label(advanced, text="Extra options").grid(row=2, column=0, sticky="w")
         ttk.Entry(advanced, textvariable=self.sockseek_args).grid(
             row=2, column=1, columnspan=2, sticky="ew", padx=6)
@@ -185,12 +217,20 @@ class App:
             settings = self.read_settings()
             downloader = None
             if download:
+                if not (self.username.get().strip() and self.password.get()):
+                    if not messagebox.askyesno(
+                        "FLAC Soul Upgrade",
+                        "No Soulseek username and password entered. Continue anyway? "
+                        "(Only works if sockseek already has a login in its config file.)"):
+                        return
                 downloader = self.downloader_factory(
                     self.sockseek.get().strip() or None, self.sockseek_args.get(),
-                    lambda line: self.post("log", line))
+                    lambda line: self.post("log", line),
+                    self.username.get().strip(), self.password.get())
         except ValueError as err:
             messagebox.showerror("FLAC Soul Upgrade", str(err))
             return
+        self._save()
         self.stop_requested = False
         self.continue_event.clear()
         self.bar.configure(value=0)
@@ -235,9 +275,38 @@ class App:
         self.status.set("Stopping after the current album...")
         self.continue_event.set()  # release a paused run so it can stop
 
+    def _load_saved(self):
+        saved = settings_store.load(self.settings_file)
+        for name in SAVED_FIELDS:
+            if name in saved:
+                try:
+                    getattr(self, name).set(saved[name])
+                except tk.TclError:
+                    pass
+
+
+    def _save(self):
+        settings_store.save({name: getattr(self, name).get() for name in SAVED_FIELDS},
+                            self.settings_file)
+
+
+    def show_about(self):
+        version_file = bundled_dir() / "VERSION"
+        sockseek = (version_file.read_text().strip() if version_file.exists()
+                    else "sockseek is not bundled in this copy.")
+        messagebox.showinfo(
+            "About FLAC Soul Upgrade",
+            f"FLAC Soul Upgrade {__version__}\n\n"
+            "Includes sockseek by fiso64, used unmodified to search and download "
+            "from Soulseek. sockseek is licensed under the GNU AGPL v3; its license "
+            "is in the vendor/sockseek folder of this app, and its source code is at "
+            "the link below.\n\n" + sockseek,
+        )
+
 
 def launch() -> int:
     root = tk.Tk()
-    App(root)
+    app = App(root)
+    root.protocol("WM_DELETE_WINDOW", lambda: (app._save(), root.destroy()))
     root.mainloop()
     return 0
