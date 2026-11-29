@@ -3,6 +3,7 @@
 Nothing in here writes to the library. The originals are only ever read.
 """
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,10 +61,17 @@ def _clean_path(raw: str) -> Path:
 
 
 def find_mp3s(folder: Path) -> List[Path]:
-    """Return every .mp3 file under ``folder``, sorted, searching subfolders."""
-    return sorted(
-        p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".mp3"
-    )
+    """Return every .mp3 file under ``folder``, sorted, searching subfolders.
+
+    Folders that can't be read (permissions, broken links, Windows system
+    folders like "My Music" junctions) are skipped instead of stopping the scan.
+    """
+    found = []
+    for root, _dirs, files in os.walk(folder, onerror=lambda err: None):
+        for name in files:
+            if name.lower().endswith(".mp3"):
+                found.append(Path(root) / name)
+    return sorted(found)
 
 
 DISC_FOLDER = re.compile(r"^(cd|disc|disk)\s*[-_.]?\s*\d+\b", re.IGNORECASE)

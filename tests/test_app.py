@@ -313,3 +313,32 @@ def test_settings_from_before_rename_are_loaded(tmp_path, monkeypatch):
     settings_store.save({"username": "me2"})
     assert (tmp_path / "flacsoulbrother" / "settings.json").exists()
     assert settings_store.load() == {"username": "me2"}
+
+
+def test_other_folder_albums_in_same_output_are_left_alone(library, tmp_path):
+    """Choosing a different mp3 folder with the same output folder must only
+    process the new folder's albums, not ones left over from the earlier one."""
+    out = tmp_path / "out"
+    assert main([str(library / "Artist A"), "--root", "-o", str(out), "--scan-only"]) == 0
+    other = tmp_path / "Other"
+    (other / "New Artist" / "New Album").mkdir(parents=True)
+    (other / "New Artist" / "New Album" / "01 Song.mp3").write_bytes(b"")
+    fake = FakeDownloader()
+    assert main([str(other), "--root", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=fake) == 0
+    assert fake.calls == [("New Artist", "New Album")]
+    rows = read_progress(out)
+    assert rows["First"]["status"] == "pending"  # kept for when that folder is chosen again
+
+
+def test_scan_skips_unreadable_folders(library, monkeypatch):
+    import os
+    real_walk = os.walk
+
+    def walk(top, onerror=None, **kw):
+        if onerror:
+            onerror(PermissionError("Access is denied"))
+        yield from real_walk(top, onerror=onerror, **kw)
+
+    monkeypatch.setattr(os, "walk", walk)
+    assert len(find_mp3s(library)) == 6

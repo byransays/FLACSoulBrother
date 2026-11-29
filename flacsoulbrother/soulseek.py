@@ -78,6 +78,17 @@ def list_flacs(folder: Path) -> List[Path]:
     return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".flac")
 
 
+def hidden_window_kwargs() -> dict:
+    """On Windows, stop sockseek opening its own console window when run from the
+    app; its output is shown in the app's log instead. Nothing to do elsewhere."""
+    if sys.platform != "win32":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": startupinfo}
+
+
 class SockseekDownloader:
     def __init__(self, executable: str, extra_args: str = "", on_output=None,
                  username: str = "", password: str = ""):
@@ -119,7 +130,8 @@ class SockseekDownloader:
         if self.on_output is None:
             return subprocess.run(cmd).returncode
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, text=True, errors="replace") as proc:
+                              stdin=subprocess.DEVNULL, text=True, errors="replace",
+                              **hidden_window_kwargs()) as proc:
             for line in proc.stdout:
                 if line.strip():
                     self.on_output("    " + line.rstrip())

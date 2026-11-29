@@ -78,7 +78,7 @@ class Run:
         self.progress = prog.Progress.load(s.output)
         added = self.progress.merge_scan(albums)
         self.progress.save()
-        remaining = self.progress.remaining()
+        remaining = self.progress.remaining(self.albums.keys())
         self.log(
             f"Found {len(albums)} album{'' if len(albums) == 1 else 's'} ({added} new). "
             f"{len(remaining)} still to do. List saved to {self.progress.path}"
@@ -107,8 +107,12 @@ class Run:
                     self.log("Stopped. Progress is saved, run again to continue.")
                     break
         self._cleanup_staging()
-        counts = self.progress.counts()
+        counts = self.counts()
         self.log("\nSummary: " + ", ".join(f"{n} {st}" for st, n in sorted(counts.items())))
+
+    def counts(self) -> Dict[str, int]:
+        """Status counts for the albums in the folder being upgraded right now."""
+        return self.progress.counts(self.albums.keys()) if self.progress else {}
 
     def process_album(self, row: dict, downloader) -> None:
         s = self.settings
