@@ -21,6 +21,10 @@ never changed. The FLAC copies are saved to a separate output folder.
    nothing is missed. New albums added to the library are picked up too.
 3. **Downloads each album as FLAC** with [sockseek](https://github.com/fiso64/sockseek)
    (formerly `sldl`). It downloads into a temporary `.incoming` folder first.
+   It goes for the **highest-quality FLAC on offer**: 24-bit and 88.2 kHz+
+   (hi-res) copies rank above 16-bit/44.1 kHz ones, and CD-quality FLAC is still
+   used when that's all there is. The quality you got (e.g. `24-bit/96kHz`) is
+   recorded in the progress file.
 4. **Scores the match** against your original album, from 0 to 100%. The score
    weighs the artist and album name (30%), the track titles (50%) and the track
    count (20%). Downloads at or above the **match threshold** are kept in

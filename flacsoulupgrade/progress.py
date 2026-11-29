@@ -23,6 +23,7 @@ FIELDS = [
     "mp3_tracks",
     "flac_files",
     "match_score",
+    "quality",
     "attempts",
     "last_error",
     "updated",
@@ -66,6 +67,7 @@ class Progress:
                 "mp3_tracks": str(album.track_count),
                 "flac_files": "0",
                 "match_score": "",
+                "quality": "",
                 "attempts": "0",
                 "last_error": "",
                 "updated": "",
@@ -83,10 +85,11 @@ class Progress:
         return counts
 
     def record(self, row: dict, status: str, flac_files: int = 0, error: str = "",
-               score=None) -> None:
+               score=None, quality: str = "") -> None:
         row["status"] = status
         row["flac_files"] = str(flac_files)
         row["match_score"] = "" if score is None else str(score)
+        row["quality"] = quality
         row["attempts"] = str(int(row.get("attempts") or 0) + 1)
         row["last_error"] = error
         row["updated"] = datetime.now(timezone.utc).isoformat(timespec="seconds")

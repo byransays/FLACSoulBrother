@@ -17,6 +17,18 @@ from typing import List, Optional
 
 CANDIDATES = ("sockseek", "sldl")
 
+# Rank the best FLAC first. sockseek's defaults prefer files up to 48 kHz and
+# 2500 kbps, which pushes hi-res FLAC down the list. These lift those caps and
+# prefer 24-bit and 88.2 kHz+ files, so a 24/96 or 24/192 album wins over a
+# 16/44.1 one when both are offered, and 16/44.1 is still taken if that's all
+# there is (pref-* options only rank, they never filter anything out).
+HIGHEST_QUALITY_PREFS = [
+    "--pref-min-bitdepth", "24",
+    "--pref-min-samplerate", "88200",
+    "--pref-max-samplerate", "768000",
+    "--pref-max-bitrate", "50000",
+]
+
 
 @dataclass
 class Result:
@@ -82,6 +94,7 @@ class SockseekDownloader:
             "-p", str(target),
             "--format", "flac",
             "--pref-format", "flac",
+            *HIGHEST_QUALITY_PREFS,
         ]
         if Path(self.executable).stem.lower() == "sldl":
             cmd.append("-a")  # sldl 2.x needs album mode turned on; sockseek 3 defaults to it
@@ -111,3 +124,21 @@ class SockseekDownloader:
                 if line.strip():
                     self.on_output("    " + line.rstrip())
             return proc.wait()
+
+
+def describe_quality(files: List[Path]) -> str:
+    """Best bit depth / sample rate among the downloaded FLACs, e.g. '24-bit/96kHz'."""
+    best = None
+    for path in files:
+        try:
+            from mutagen.flac import FLAC
+
+            info = FLAC(path).info
+            q = (info.bits_per_sample, info.sample_rate)
+        except Exception:  # unreadable file: skip it
+            continue
+        best = q if best is None or q > best else best
+    if not best:
+        return ""
+    rate = best[1] / 1000
+    return f"{best[0]}-bit/{rate:g}kHz"

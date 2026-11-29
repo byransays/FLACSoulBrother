@@ -151,9 +151,14 @@ def test_missing_sockseek_is_explained(library, tmp_path, capsys, monkeypatch):
 
 
 def test_sockseek_command(tmp_path):
+    from flacsoulupgrade.soulseek import HIGHEST_QUALITY_PREFS
     cmd = SockseekDownloader("sockseek", "--user me --pass secret").command("A", "B", tmp_path)
     assert cmd == ["sockseek", "A - B", "-p", str(tmp_path), "--format", "flac",
-                   "--pref-format", "flac", "--user", "me", "--pass", "secret"]
+                   "--pref-format", "flac", *HIGHEST_QUALITY_PREFS,
+                   "--user", "me", "--pass", "secret"]
+    # hi-res is preferred, not penalised by sockseek's 48 kHz / 2500 kbps defaults
+    assert cmd[cmd.index("--pref-min-bitdepth") + 1] == "24"
+    assert int(cmd[cmd.index("--pref-max-samplerate") + 1]) > 192000
     assert "-a" in SockseekDownloader("/bin/sldl").command("A", "B", tmp_path)
 
 
@@ -255,3 +260,14 @@ def test_settings_store_keeps_password_only_when_asked(tmp_path):
     assert settings_store.load(path) == {"username": "me", "remember_password": False}
     settings_store.save({"username": "me", "password": "pw", "remember_password": True}, path)
     assert settings_store.load(path)["password"] == "pw"
+
+
+def test_describe_quality_reports_best_file(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import mutagen.flac
+    from flacsoulupgrade.soulseek import describe_quality
+    infos = {"a.flac": (16, 44100), "b.flac": (24, 96000)}
+    monkeypatch.setattr(mutagen.flac, "FLAC", lambda p: SimpleNamespace(
+        info=SimpleNamespace(bits_per_sample=infos[p.name][0], sample_rate=infos[p.name][1])))
+    assert describe_quality([tmp_path / "a.flac", tmp_path / "b.flac"]) == "24-bit/96kHz"
+    assert describe_quality([]) == ""
