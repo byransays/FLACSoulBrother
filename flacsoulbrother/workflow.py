@@ -30,6 +30,7 @@ RETRY_THRESHOLD = 50  # default when retrying skipped albums: a step or two lowe
 SKIP_LOG = "skipped files.log"
 STAGING = ".incoming"
 SOURCE_PREFIX = "source: "  # the last column of each "skipped files.log" line
+SKIPPED_EARLY = object()  # skipped on the search results alone, nothing downloaded
 
 
 @dataclass
@@ -216,10 +217,13 @@ class Run:
     def process_album(self, row: dict, downloader) -> None:
         """Upgrade one album folder, replacing my mp3s 1:1 with FLACs.
 
-        If the folder holds the whole album, the album is downloaded in one go;
-        if it only holds some songs, each song is fetched on its own. Either way
-        only FLACs that match one of my mp3s are kept, each named after the mp3
-        it replaces, so no extra songs end up in the output.
+        With sockseek 3, the search results are checked before anything is
+        downloaded: one search per album, each result scored on its file names
+        and track count, and only my matching songs (plus a cover image) are
+        fetched from the first result that clears the match threshold. Songs
+        already upgraded on an earlier run aren't fetched again. If no result
+        will do, the album is skipped without downloading anything. The
+        downloaded files are checked again afterwards as a safety net.
         """
         s = self.settings
         artist, album = row["album_artist"], row["album"]
@@ -230,22 +234,37 @@ class Run:
 
         source = self.albums.get(row["source_folder"])
         mine = [track_info(t) for t in source.tracks] if source else []
-        per_song = bool(mine) and is_partial_album(mine) and hasattr(downloader, "download_track")
-        if per_song:
-            self.log(f"  You have {len(mine)} song{'' if len(mine) == 1 else 's'} from this "
-                     "album, fetching them one by one")
-            files, error, cancelled = [], "", False
-            for i, track in enumerate(mine, start=1):
-                got = downloader.download_track(artist, track.title, staging / f"song {i:02}")
-                if got.cancelled:
-                    cancelled = True
-                    break
-                files += got.files
-                error = error or got.error
-            result = Result(files, "" if files else (error or "no FLAC found"),
-                            cancelled=cancelled)
-        else:
-            result = downloader.download(artist, album, staging)
+        final = album_dir(s.output, artist, album)
+        dest_of = lambda mp3: final / mp3.relative_to(source.source).with_suffix(".flac")
+        already = [t for t in mine if dest_of(t.path).exists()]
+        todo = [t for t in mine if t not in already]
+        if mine and not todo:
+            self.progress.record(row, prog.DONE, len(already), "", None)
+            self.log("  All your songs from this album were upgraded on an earlier run")
+            return
+        if already:
+            self.log(f"  {len(already)} song{'' if len(already) == 1 else 's'} already upgraded; "
+                     f"looking for the other {len(todo)}")
+        count = len(todo) if already else int(row["mp3_tracks"] or 0)
+
+        partial = bool(todo) and (bool(already) or is_partial_album(mine))
+        searched = hasattr(downloader, "search")
+        result = None
+        if searched:
+            result = self._fetch_checked(downloader, row, todo, count, staging, partial)
+            if result is SKIPPED_EARLY:
+                return  # no search result was good enough: nothing downloaded
+        # No search, a failed search, or a partial album no album folder had:
+        if result is None or result.no_match:
+            search_failed = result is None or bool(result.error)
+            if partial and hasattr(downloader, "download_track"):
+                self.log(f"  Fetching your {len(todo)} song{'' if len(todo) == 1 else 's'} "
+                         "one by one")
+                result = self._fetch_songs(downloader, artist, todo, staging)
+            elif search_failed:
+                result = downloader.download(artist, album, staging)
+            else:
+                result = Result([], "no FLAC found")
 
         if getattr(result, "cancelled", False):
             # Stopped mid-download: leave the album as it was, to be done next run.
@@ -258,30 +277,33 @@ class Run:
             timed_out = getattr(result, "timed_out", False)
             status = (prog.NOT_FOUND if timed_out or result.error.startswith("no FLAC")
                       else prog.FAILED)
-            self.progress.record(row, status, 0, result.error)
+            if already:
+                status = prog.PARTIAL
+            self.progress.record(row, status, len(already), result.error)
             self.log(f"  Not upgraded: {result.error}"
                      + ("; will be tried again next run" if timed_out else ""))
             return
 
-        titles = [t.title for t in mine]
-        score = score_album(artist, album, titles, int(row["mp3_tracks"] or 0), result.files)
-        matches = match_tracks(mine, result.files) if mine else {}
+        # Safety net: check what actually arrived, by its tags as well as its names.
+        titles = [t.title for t in todo]
+        score = score_album(artist, album, titles, count, result.files)
+        matches = match_tracks(todo, result.files) if todo else {}
 
         if score < s.threshold or not matches:
             shutil.rmtree(staging, ignore_errors=True)
             reason = (f"match {score}% is below {s.threshold}%" if score < s.threshold
                       else "none of your songs were in the download")
-            self.progress.record(row, prog.SKIPPED, len(result.files), reason, score)
+            self.progress.record(row, prog.PARTIAL if already else prog.SKIPPED,
+                                 len(already), reason, score)
             if s.write_skip_log:
                 self._write_skip_log(row, score, len(result.files))
             self.log(f"  Skipped: {reason}")
             return
 
-        final = album_dir(s.output, artist, album)
         final.mkdir(parents=True, exist_ok=True)
         kept = []
         for mp3, flac in matches.items():
-            dest = final / mp3.relative_to(source.source).with_suffix(".flac")
+            dest = dest_of(mp3)
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
                 dest.unlink()
@@ -292,14 +314,104 @@ class Run:
 
         quality = describe_quality(kept)
         extra = len(result.files) - len(kept)
-        missing = len(mine) - len(kept)
+        upgraded = len(kept) + len(already)
+        missing = len(mine) - upgraded
         status = prog.DONE if missing == 0 else prog.PARTIAL
         note = f"{missing} of your songs not found" if missing else ""
-        self.progress.record(row, status, len(kept), note, score, quality)
-        self.log(f"  Done: {len(kept)} of {len(mine)} songs upgraded, {score}% match"
+        self.progress.record(row, status, upgraded, note, score, quality)
+        self.log(f"  Done: {upgraded} of {len(mine)} songs upgraded, {score}% match"
                  + (f", {quality}" if quality else "")
                  + (f" ({extra} extra song{'' if extra == 1 else 's'} not kept)" if extra else "")
                  + (f"; {missing} not found, will retry next run" if missing else ""))
+
+    MAX_DOWNLOAD_TRIES = 2  # matching results to try when a download fails
+
+    def _fetch_checked(self, downloader, row: dict, todo, count: int, staging: Path,
+                       partial: bool):
+        """One album search, scored before downloading. Returns the download's
+        Result; SKIPPED_EARLY if the album was skipped with nothing downloaded;
+        or a Result with no_match set when the search failed (error set) or a
+        partial album should fall back to searching song by song."""
+        s = self.settings
+        artist, album = row["album_artist"], row["album"]
+        try:
+            candidates = downloader.search(artist, album)
+        except ValueError as err:
+            self.log(f"  Couldn't check the results before downloading ({err}); "
+                     "downloading sockseek's best pick instead")
+            return Result([], str(err), no_match=True)
+        if getattr(downloader, "cancelled", lambda: False)():
+            return Result([], "stopped", cancelled=True)
+
+        titles = [t.title for t in todo]
+        scored = []
+        for c in candidates:  # in sockseek's order, which ranks the best quality first
+            picked = list(match_tracks(todo, c.files).values()) if todo else list(c.files)
+            score = score_album(artist, album, titles, count, picked) if picked else 0
+            scored.append((c, picked, score))
+        passing = [x for x in scored if x[1] and x[2] >= s.threshold]
+        # Most of my songs first; among equals keep sockseek's quality order.
+        passing.sort(key=lambda x: -len(x[1]))
+        self.log(f"  {len(candidates)} result{'' if len(candidates) == 1 else 's'} found, "
+                 f"{len(passing)} at or above {s.threshold}% match")
+
+        if not passing:
+            if partial:
+                return Result([], "", no_match=True)
+            if not candidates:
+                return Result([], "no FLAC found in the search results")
+            best, picked, best_score = max(scored, key=lambda x: x[2])
+            reason = (f"best search result matched {best_score}%, below {s.threshold}%"
+                      if picked else "none of the search results had your songs")
+            self.progress.record(row, prog.SKIPPED, 0, reason, best_score)
+            if s.write_skip_log:
+                self._write_skip_log(row, best_score, len(best.files))
+            self.log(f"  Skipped without downloading: {reason}")
+            return SKIPPED_EARLY
+
+        result = Result([], "no FLAC found")
+        for c, picked, score in passing[:self.MAX_DOWNLOAD_TRIES]:
+            folder = c.files[0].parent.name or c.files[0].name
+            self.log(f"  Downloading {len(picked)} FLAC{'' if len(picked) == 1 else 's'} "
+                     f"({score}% match) from {c.user}: {folder}"
+                     + (f", leaving {len(c.files) - len(picked)} songs you don't have"
+                        if len(c.files) > len(picked) else ""))
+            if len(picked) == len(c.files) or not hasattr(downloader, "download_files"):
+                result = downloader.download_link(c.link, staging)
+            else:
+                result = downloader.download_files(c, picked, staging)
+            if result.files or result.cancelled:
+                break
+            shutil.rmtree(staging, ignore_errors=True)
+            self.log(f"  That download didn't work ({result.error})")
+        return result
+
+    def _fetch_songs(self, downloader, artist: str, todo, staging: Path) -> Result:
+        files, error = [], ""
+        for i, track in enumerate(todo, start=1):
+            got = self._fetch_song(downloader, artist, track, staging / f"song {i:02}")
+            if got.cancelled:
+                return Result([], "stopped", cancelled=True)
+            files += got.files
+            error = error or got.error
+        return Result(files, "" if files else (error or "no FLAC found"))
+
+    def _fetch_song(self, downloader, artist: str, track, target: Path) -> Result:
+        """Download one of my songs, checking the search results first so only a
+        file whose title matches mine is fetched."""
+        if not hasattr(downloader, "search"):
+            return downloader.download_track(artist, track.title, target)
+        try:
+            candidates = downloader.search(artist, track.title, song=True)
+        except ValueError:
+            return downloader.download_track(artist, track.title, target)
+        for c in candidates:
+            if match_tracks([track], c.files):
+                return downloader.download_link(c.link, target)
+        if getattr(downloader, "cancelled", lambda: False)():
+            return Result([], "stopped", cancelled=True)
+        self.log(f"  No matching FLAC for \"{track.title}\" in the search results")
+        return Result([], "no FLAC found")
 
     @staticmethod
     def _copy_cover_art(folder: Path, final: Path) -> None:
