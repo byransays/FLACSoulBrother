@@ -59,6 +59,8 @@ class App:
         self.root = root
         self.update_checker = update_checker  # None turns update checks off (tests)
         self.update = None
+        self.prepared = None  # a downloaded update waiting to be swapped in
+        self.install_root = updater.install_root()
         self.settings_file = settings_file
         self.downloader_factory = downloader_factory
         self.messages = queue.Queue()
@@ -124,6 +126,7 @@ class App:
         outer.rowconfigure(5, weight=1)
 
         self.root.after(100, self._drain)
+        updater.clean_leftovers(self.install_root)  # the old copy from the last update
         if self.check_updates.get():
             self.root.after(1500, self.check_for_update)
 
@@ -559,9 +562,11 @@ class App:
                         f"Version {self.update.version} was saved to:\n{value}\n\n"
                         "Close this app, unzip the new copy and use it in place of the old "
                         "one. Your settings and progress are kept.")
+                elif kind == "update_ready":
+                    self._update_ready(value)
                 elif kind == "update_error":
                     self.update_text.set(f"Version {self.update.version} is available")
-                    self.update_button.configure(state="normal", text="Download")
+                    self.update_button.configure(state="normal", text="Try again")
                     messagebox.showerror(APP_NAME, f"Couldn't download the update: {value}")
                 elif kind == "error":
                     self._set_running(False)
@@ -727,24 +732,60 @@ class App:
     def _show_update(self, update):
         self.update = update
         self.update_text.set(f"A new version, {update.version}, is available.")
-        self.update_button.configure(state="normal", text="Download")
+        in_place = updater.can_install_in_place(self.install_root)
+        self.update_button.configure(state="normal",
+                                     text="Update now" if in_place else "Download")
         self.update_banner.pack(side="top", fill="x", pady=(12, 0))
 
     def download_update(self):
         update = self.update
+        if self.prepared:
+            return self.restart_to_update()
         if not update or not update.asset_url:
             return self._open_release_page()
+        in_place = updater.can_install_in_place(self.install_root)
         self.update_button.configure(state="disabled", text="Downloading…")
         def progress(done, total):
             if total:
                 self.post("update_text", f"Downloading {update.version}: {done * 100 // total}%")
         def work():
             try:
-                path = updater.download(update, on_progress=progress)
-                self.post("update_done", path)
+                if in_place:
+                    self.post("update_ready", updater.prepare(update, self.install_root,
+                                                              on_progress=progress))
+                else:
+                    self.post("update_done", updater.download(update, on_progress=progress))
             except Exception as err:
                 self.post("update_error", str(err))
         threading.Thread(target=work, daemon=True).start()
+
+    def _update_ready(self, prepared):
+        self.prepared = prepared
+        # Installs on Restart now, or when the app is next closed.
+        self.update_text.set(f"Version {prepared.version} downloaded. Restart to install it.")
+        self.update_button.configure(state="normal", text="Restart now")
+
+    def restart_to_update(self):
+        if self.worker is not None and self.worker.is_alive():
+            if not messagebox.askyesno(
+                    APP_NAME, "An upgrade run is in progress. Stop it and restart now? "
+                    "Your progress is saved; the current album is tried again next run."):
+                return
+            self.on_stop()
+        self.close(relaunch=True)
+
+    def close(self, relaunch: bool = False):
+        """Close the window, swapping in a downloaded update first if there is one."""
+        self._save()
+        if self.prepared:
+            cancel = getattr(self.downloader, "cancel", None)
+            if cancel:
+                cancel()  # never leave sockseek running in the folder being replaced
+            try:
+                updater.launch_helper(self.prepared, relaunch=relaunch)
+            except OSError as err:
+                messagebox.showerror(APP_NAME, f"Couldn't install the update: {err}")
+        self.root.destroy()
 
     def _open_release_page(self):
         import webbrowser
@@ -800,6 +841,6 @@ def launch() -> int:
     height = min(1000, root.winfo_screenheight() - 80)
     root.geometry(f"860x{height}")
     app = App(root)
-    root.protocol("WM_DELETE_WINDOW", lambda: (app._save(), root.destroy()))
+    root.protocol("WM_DELETE_WINDOW", app.close)
     root.mainloop()
     return 0

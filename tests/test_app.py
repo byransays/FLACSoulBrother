@@ -846,3 +846,108 @@ def test_failed_search_falls_back_to_a_normal_download(library, tmp_path):
     run = Run(Settings(library, out, batch_size=50), log=lambda t: None)
     run.download_all([r for r in run.scan() if r["album"] == "First"], d, lambda n: True)
     assert d.calls == [("Artist A", "First")]
+
+
+# Installing updates in place
+
+def make_install(tmp_path, version):
+    """A fake installed app: 'FLAC Soul Brother/FLAC Soul Brother' + _internal."""
+    root = tmp_path / "Apps" / "FLAC Soul Brother"
+    (root / "_internal").mkdir(parents=True)
+    exe = root / "FLAC Soul Brother"
+    exe.write_text(version)
+    (root / "_internal" / "lib.txt").write_text(version)
+    return root, exe
+
+
+def release_tarball(tmp_path, version):
+    import io
+    import tarfile
+    src = tmp_path / "build" / "FLAC Soul Brother"
+    (src / "_internal").mkdir(parents=True)
+    (src / "FLAC Soul Brother").write_text(version)
+    (src / "_internal" / "lib.txt").write_text(version)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        t.add(src, arcname="FLAC Soul Brother")
+    return buf.getvalue()
+
+
+def test_install_root_is_the_app_folder_or_bundle():
+    from pathlib import Path
+    from flacsoulbrother.updater import install_root
+    assert install_root("/opt/FSB/FLAC Soul Brother") == Path("/opt/FSB").resolve()
+    assert install_root("/Applications/FSB.app/Contents/MacOS/FSB").name == "FSB.app"
+
+
+def test_update_is_prepared_beside_the_install_and_swapped_in(tmp_path):
+    import io
+    import subprocess
+    import sys
+    from flacsoulbrother.updater import (
+        Update, can_install_in_place, helper_script, install_root, prepare)
+    if sys.platform == "win32":
+        pytest.skip("the swap script tested here is the macOS/Linux one")
+    root, exe = make_install(tmp_path, "old")
+    data = release_tarball(tmp_path, "new")
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": str(len(data))}
+
+    assert install_root(str(exe)) == root.resolve() and can_install_in_place(root)
+    update = Update("9.1.0", "page", "FLAC-Soul-Brother-linux-x64.tar.gz", "https://x.invalid/f")
+    prepared = prepare(update, root.resolve(), executable=str(exe),
+                       opener=lambda url, timeout: Response(data))
+    assert exe.read_text() == "old"  # nothing installed is touched until the app exits
+    assert prepared.staging.parent == root.resolve().parent
+
+    script = tmp_path / "apply.sh"
+    script.write_text(helper_script(prepared, pid=999999999, relaunch=False, windows=False))
+    subprocess.run(["/bin/sh", str(script)], check=True, timeout=30)
+    assert exe.read_text() == "new" and (root / "_internal" / "lib.txt").read_text() == "new"
+    assert sorted(p.name for p in root.parent.iterdir()) == ["FLAC Soul Brother"]
+
+
+def test_update_that_is_not_this_app_is_rejected(tmp_path):
+    import io
+    import tarfile
+    from flacsoulbrother.updater import Update, prepare
+    root, exe = make_install(tmp_path, "old")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        info = tarfile.TarInfo("Something Else/readme.txt")
+        info.size = 2
+        t.addfile(info, io.BytesIO(b"hi"))
+    data = buf.getvalue()
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": str(len(data))}
+
+    update = Update("9.1.0", "page", "FLAC-Soul-Brother-linux-x64.tar.gz", "https://x.invalid/f")
+    with pytest.raises(ValueError):
+        prepare(update, root.resolve(), executable=str(exe),
+                opener=lambda url, timeout: Response(data))
+    assert exe.read_text() == "old"
+    assert sorted(p.name for p in root.parent.iterdir()) == ["FLAC Soul Brother"]  # cleaned up
+
+
+def test_zip_with_paths_outside_the_folder_is_refused(tmp_path):
+    import zipfile
+    from flacsoulbrother.updater import unpack
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("../evil.txt", "x")
+    with pytest.raises(ValueError):
+        unpack(bad, tmp_path / "out")
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_windows_swap_script_quotes_paths(tmp_path):
+    from pathlib import Path
+    from flacsoulbrother.updater import Prepared, helper_script
+    p = Prepared("9.1.0", Path("C:/Apps/Bryan's FSB"), Path("C:/Apps/.stage/new/FSB"),
+                 Path("C:/Apps/.stage"), Path("C:/Apps/Bryan's FSB/FLAC Soul Brother.exe"))
+    text = helper_script(p, pid=42, relaunch=True, windows=True)
+    assert "Wait-Process -Id 42" in text and "Bryan''s FSB" in text
+    assert "Start-Process" in text
+    assert "Start-Process" not in helper_script(p, pid=42, relaunch=False, windows=True)
