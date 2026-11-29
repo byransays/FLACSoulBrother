@@ -342,3 +342,44 @@ def test_scan_skips_unreadable_folders(library, monkeypatch):
 
     monkeypatch.setattr(os, "walk", walk)
     assert len(find_mp3s(library)) == 6
+
+
+class NestedDownloader(FakeDownloader):
+    """Like sockseek: puts the album in its own folder inside the target, next to
+    an index file, and optionally splits it into disc folders."""
+
+    def __init__(self, discs=False):
+        super().__init__()
+        self.discs = discs
+
+    def download(self, artist, album, target):
+        self.calls.append((artist, album))
+        folder = target / f"{artist} - {album} [FLAC 24-96]"
+        files = []
+        for i, name in enumerate(["01 Song", "02 Song"]):
+            sub = folder / f"CD{i + 1}" if self.discs else folder
+            sub.mkdir(parents=True, exist_ok=True)
+            (sub / f"{name}.flac").write_bytes(b"")
+            files.append(sub / f"{name}.flac")
+        (folder / "cover.jpg").write_bytes(b"")
+        (target / "_index.csv").write_text("x")
+        return Result(files)
+
+
+def test_album_is_saved_directly_in_artist_album_folder(library, tmp_path):
+    out = tmp_path / "out"
+    album = library / "Artist A" / "First"
+    assert main([str(album), "--single", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=NestedDownloader()) == 0
+    final = album_dir(out, "Artist A", "First")
+    assert sorted(p.name for p in final.iterdir()) == ["01 Song.flac", "02 Song.flac", "cover.jpg"]
+
+
+def test_disc_folders_are_kept_inside_the_album_folder(library, tmp_path):
+    out = tmp_path / "out"
+    album = library / "Artist A" / "First"
+    assert main([str(album), "--single", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=NestedDownloader(discs=True)) == 0
+    final = album_dir(out, "Artist A", "First")
+    assert sorted(p.name for p in final.iterdir()) == ["CD1", "CD2", "cover.jpg"]
+    assert (final / "CD2" / "02 Song.flac").exists()

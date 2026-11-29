@@ -7,6 +7,7 @@ after every album, and the run pauses after every batch until told to continue.
 """
 
 import hashlib
+import os
 import shutil
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from flacsoulbrother import progress as prog
-from flacsoulbrother.library import Album, scan_albums
+from flacsoulbrother.library import DISC_FOLDER, Album, scan_albums
 from flacsoulbrother.matching import score_album, track_title
 from flacsoulbrother.soulseek import (
     SockseekDownloader, album_dir, describe_quality, find_executable, list_flacs, safe_name,
@@ -56,6 +57,20 @@ def make_downloader(sockseek: Optional[str] = None, extra_args: str = "", on_out
             "or give its location."
         )
     return SockseekDownloader(exe, extra_args, on_output, username, password)
+
+
+def album_root(staging: Path, flacs: List[Path]) -> Path:
+    """The folder inside the download that actually holds the album.
+
+    sockseek saves an album in its own folder (named after the uploader's
+    folder) inside the download folder, which would give Artist/Album/Album/.
+    This finds the folder the tracks share, stepping up out of CD1/Disc 2
+    folders, so its contents go straight into Artist/Album/.
+    """
+    common = Path(os.path.commonpath([str(f.parent) for f in flacs]))
+    while common != staging and DISC_FOLDER.match(common.name):
+        common = common.parent
+    return common
 
 
 class Run:
@@ -145,7 +160,7 @@ class Run:
 
         final = album_dir(s.output, artist, album)
         final.mkdir(parents=True, exist_ok=True)
-        for item in staging.iterdir():
+        for item in album_root(staging, result.files).iterdir():
             dest = final / item.name
             if dest.exists():
                 shutil.rmtree(dest) if dest.is_dir() else dest.unlink()
