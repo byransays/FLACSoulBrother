@@ -1,0 +1,230 @@
+"""The app window: pick folders, set the batch size and match threshold, then
+start. After each batch the run pauses until you click Continue."""
+
+import queue
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from tkinter.scrolledtext import ScrolledText
+
+from flacsoulupgrade.library import resolve_folder, resolve_output_folder
+from flacsoulupgrade.workflow import (
+    DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, make_downloader,
+)
+
+
+class App:
+    def __init__(self, root: tk.Tk, downloader_factory=make_downloader):
+        self.root = root
+        self.downloader_factory = downloader_factory
+        self.messages = queue.Queue()
+        self.continue_event = threading.Event()
+        self.stop_requested = False
+        self.worker = None
+
+        root.title("FLAC Soul Upgrade")
+        root.minsize(640, 480)
+        frame = ttk.Frame(root, padding=12)
+        frame.grid(sticky="nsew")
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(0, weight=1)
+        frame.columnconfigure(1, weight=1)
+
+        self.library = tk.StringVar()
+        self.output = tk.StringVar()
+        self.batch_size = tk.StringVar(value="10")
+        self.threshold = tk.StringVar(value=f"{DEFAULT_THRESHOLD}%")
+        self.write_log = tk.BooleanVar(value=True)
+        self.sockseek = tk.StringVar()
+        self.sockseek_args = tk.StringVar()
+
+        row = 0
+        row = self._folder_row(frame, row, "mp3 library folder", self.library,
+                               "Choose your mp3 library folder")
+        row = self._folder_row(frame, row, "Output folder", self.output,
+                               "Choose where to save the FLAC downloads")
+
+        ttk.Label(frame, text="Albums per batch").grid(row=row, column=0, sticky="w", pady=3)
+        self.batch_box = ttk.Spinbox(frame, from_=1, to=10000, textvariable=self.batch_size, width=8)
+        self.batch_box.grid(row=row, column=1, sticky="w")
+        row += 1
+
+        ttk.Label(frame, text="Match threshold").grid(row=row, column=0, sticky="w", pady=3)
+        self.threshold_box = ttk.Combobox(
+            frame, textvariable=self.threshold, state="readonly", width=6,
+            values=[f"{t}%" for t in THRESHOLD_CHOICES],
+        )
+        self.threshold_box.grid(row=row, column=1, sticky="w")
+        row += 1
+
+        self.log_check = ttk.Checkbutton(
+            frame, text=f'Write skipped albums to "{SKIP_LOG}"', variable=self.write_log)
+        self.log_check.grid(row=row, column=1, sticky="w", pady=3)
+        row += 1
+
+        advanced = ttk.LabelFrame(frame, text="Soulseek (sockseek)", padding=8)
+        advanced.grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
+        advanced.columnconfigure(1, weight=1)
+        ttk.Label(advanced, text="Program").grid(row=0, column=0, sticky="w")
+        ttk.Entry(advanced, textvariable=self.sockseek).grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Button(advanced, text="Browse...", command=self._pick_sockseek).grid(row=0, column=2)
+        ttk.Label(advanced, text="Leave blank to find it automatically.",
+                  foreground="gray").grid(row=1, column=1, sticky="w", padx=6)
+        ttk.Label(advanced, text="Extra options").grid(row=2, column=0, sticky="w")
+        ttk.Entry(advanced, textvariable=self.sockseek_args).grid(
+            row=2, column=1, columnspan=2, sticky="ew", padx=6)
+        row += 1
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
+        self.scan_button = ttk.Button(buttons, text="Scan only", command=lambda: self.start(False))
+        self.start_button = ttk.Button(buttons, text="Start", command=lambda: self.start(True))
+        self.continue_button = ttk.Button(buttons, text="Continue", command=self.on_continue,
+                                          state="disabled")
+        self.stop_button = ttk.Button(buttons, text="Stop", command=self.on_stop, state="disabled")
+        for b in (self.scan_button, self.start_button, self.continue_button, self.stop_button):
+            b.pack(side="left", padx=(0, 6))
+        row += 1
+
+        self.bar = ttk.Progressbar(frame, mode="determinate")
+        self.bar.grid(row=row, column=0, columnspan=3, sticky="ew")
+        row += 1
+        self.status = tk.StringVar(value="Choose your folders, then click Start.")
+        ttk.Label(frame, textvariable=self.status).grid(row=row, column=0, columnspan=3, sticky="w")
+        row += 1
+
+        self.log_view = ScrolledText(frame, height=14, state="disabled", wrap="word")
+        self.log_view.grid(row=row, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
+        frame.rowconfigure(row, weight=1)
+
+        self.root.after(100, self._drain)
+
+    def _folder_row(self, frame, row, label, var, title):
+        ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=3)
+        ttk.Entry(frame, textvariable=var).grid(row=row, column=1, sticky="ew", padx=6)
+        ttk.Button(frame, text="Browse...",
+                   command=lambda: var.set(filedialog.askdirectory(title=title) or var.get())
+                   ).grid(row=row, column=2)
+        return row + 1
+
+    def _pick_sockseek(self):
+        chosen = filedialog.askopenfilename(title="Find the sockseek program")
+        if chosen:
+            self.sockseek.set(chosen)
+
+    # Thread-safe UI updates: the worker puts messages, the UI thread applies them.
+    def post(self, kind, value=None):
+        self.messages.put((kind, value))
+
+    def _drain(self):
+        try:
+            while True:
+                kind, value = self.messages.get_nowait()
+                if kind == "log":
+                    self.log_view.configure(state="normal")
+                    self.log_view.insert("end", value + "\n")
+                    self.log_view.see("end")
+                    self.log_view.configure(state="disabled")
+                elif kind == "status":
+                    self.status.set(value)
+                elif kind == "progress":
+                    done, total = value
+                    self.bar.configure(maximum=total, value=done)
+                elif kind == "paused":
+                    self.continue_button.configure(state="normal")
+                    self.status.set(f"Paused after a batch of {value}. Click Continue when ready.")
+                elif kind == "finished":
+                    self._set_running(False)
+                elif kind == "error":
+                    self._set_running(False)
+                    self.status.set(value)
+                    messagebox.showerror("FLAC Soul Upgrade", value)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._drain)
+
+    def _set_running(self, running):
+        state = "disabled" if running else "normal"
+        for w in (self.scan_button, self.start_button, self.batch_box, self.log_check):
+            w.configure(state=state)
+        self.threshold_box.configure(state="disabled" if running else "readonly")
+        self.stop_button.configure(state="normal" if running else "disabled")
+        if not running:
+            self.continue_button.configure(state="disabled")
+
+    def read_settings(self) -> Settings:
+        library = resolve_folder(self.library.get())
+        output = resolve_output_folder(self.output.get(), library)
+        size = self.batch_size.get().strip()
+        if not size.isdigit() or int(size) < 1:
+            raise ValueError("Albums per batch must be a whole number, 1 or more.")
+        return Settings(
+            library=library,
+            output=output,
+            batch_size=int(size),
+            threshold=int(self.threshold.get().rstrip("%")),
+            write_skip_log=self.write_log.get(),
+        )
+
+    def start(self, download: bool):
+        try:
+            settings = self.read_settings()
+            downloader = None
+            if download:
+                downloader = self.downloader_factory(
+                    self.sockseek.get().strip() or None, self.sockseek_args.get(),
+                    lambda line: self.post("log", line))
+        except ValueError as err:
+            messagebox.showerror("FLAC Soul Upgrade", str(err))
+            return
+        self.stop_requested = False
+        self.continue_event.clear()
+        self.bar.configure(value=0)
+        self._set_running(True)
+        self.worker = threading.Thread(target=self._work, args=(settings, downloader), daemon=True)
+        self.worker.start()
+
+    def _work(self, settings, downloader):
+        try:
+            run = Run(settings, log=lambda text: self.post("log", text))
+            remaining = run.scan()
+            if downloader is None or not remaining:
+                self.post("status", f"Scan finished. {len(remaining)} albums still to do.")
+            else:
+                self.post("progress", (0, len(remaining)))
+                self.post("status", f"Upgrading {len(remaining)} albums...")
+                run.download_all(
+                    remaining, downloader,
+                    wait_to_continue=self._wait_for_continue,
+                    should_stop=lambda: self.stop_requested,
+                    on_album=lambda done, total: self.post("progress", (done, total)),
+                )
+                self.post("status", "Stopped. Progress is saved." if self.stop_requested
+                          else "Finished.")
+            self.post("finished")
+        except Exception as err:  # show any failure in the window rather than dying silently
+            self.post("error", str(err))
+
+    def _wait_for_continue(self, batch_size) -> bool:
+        self.post("paused", batch_size)
+        self.continue_event.wait()
+        self.continue_event.clear()
+        return not self.stop_requested
+
+    def on_continue(self):
+        self.continue_button.configure(state="disabled")
+        self.status.set("Continuing...")
+        self.continue_event.set()
+
+    def on_stop(self):
+        self.stop_requested = True
+        self.status.set("Stopping after the current album...")
+        self.continue_event.set()  # release a paused run so it can stop
+
+
+def launch() -> int:
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
+    return 0

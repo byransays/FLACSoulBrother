@@ -1,79 +1,121 @@
-"""Command line entry point: ask for the mp3 library folder, then scan it."""
+"""Entry point. With no options it opens the app window; ``--cli`` runs it in
+the terminal instead, asking each question in turn."""
 
 import argparse
 import sys
-from pathlib import Path
 
-from flacsoulupgrade.library import find_mp3s, resolve_folder
-
-
-def pick_folder_dialog() -> str:
-    """Open the system folder picker and return the chosen path ('' if cancelled)."""
-    import tkinter
-    from tkinter import filedialog
-
-    root = tkinter.Tk()
-    root.withdraw()
-    try:
-        return filedialog.askdirectory(title="Choose your mp3 library folder") or ""
-    finally:
-        root.destroy()
+from flacsoulupgrade.library import resolve_folder, resolve_output_folder
+from flacsoulupgrade.workflow import (
+    DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, check_threshold,
+    make_downloader,
+)
 
 
-def ask_for_folder(input_fn=input) -> Path:
-    """Keep asking in the terminal until the user gives an existing folder."""
+def ask_until_valid(prompt, convert, input_fn):
     while True:
-        raw = input_fn("Path to your mp3 library folder: ")
         try:
-            return resolve_folder(raw)
+            return convert(input_fn(prompt))
         except ValueError as err:
             print(err, file=sys.stderr)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="flacsoulupgrade",
-        description="Upgrade an mp3 library to FLAC using Soulseek.",
-    )
-    parser.add_argument(
-        "folder",
-        nargs="?",
-        help="mp3 library folder to scan. If left out, you'll be asked for it.",
-    )
-    parser.add_argument(
-        "--pick",
-        action="store_true",
-        help="choose the folder with a system folder picker instead of typing it",
-    )
-    return parser
+def parse_batch_size(raw: str) -> int:
+    raw = str(raw).strip()
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError("Enter a whole number of album folders, 1 or more.")
+    return int(raw)
 
 
-def main(argv=None, input_fn=input) -> int:
-    args = build_parser().parse_args(argv)
-
+def parse_threshold(raw: str) -> int:
+    raw = str(raw).strip().rstrip("%").strip()
+    if raw == "":
+        return DEFAULT_THRESHOLD
+    if not raw.isdigit():
+        raise ValueError("Pick one of: " + ", ".join(f"{t}" for t in THRESHOLD_CHOICES))
     try:
-        if args.folder:
-            folder = resolve_folder(args.folder)
-        elif args.pick:
-            chosen = pick_folder_dialog()
-            if not chosen:
-                print("No folder chosen.", file=sys.stderr)
-                return 1
-            folder = resolve_folder(chosen)
-        else:
-            folder = ask_for_folder(input_fn)
+        return check_threshold(int(raw))
+    except ValueError:
+        raise ValueError("Pick one of: " + ", ".join(f"{t}" for t in THRESHOLD_CHOICES))
+
+
+def parse_yes_no(raw: str) -> bool:
+    raw = raw.strip().lower()
+    if raw in ("", "y", "yes"):
+        return True
+    if raw in ("n", "no"):
+        return False
+    raise ValueError("Answer y or n.")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="flacsoulupgrade",
+        description="Upgrade an mp3 library to FLAC using Soulseek. With no options, "
+        "opens the app window. With --cli, anything you leave out is asked for.",
+    )
+    p.add_argument("folder", nargs="?", help="mp3 library folder (only read, never changed)")
+    p.add_argument("--cli", action="store_true", help="run in the terminal instead of a window")
+    p.add_argument("-o", "--output", help="folder for the FLAC downloads, progress file and log")
+    p.add_argument("-b", "--batch-size", help="album folders to process before pausing")
+    p.add_argument(
+        "-t", "--threshold", type=parse_threshold, metavar="PERCENT",
+        help=f"minimum match score to keep a download: 10, 20, ... 100 (default {DEFAULT_THRESHOLD})",
+    )
+    p.add_argument(
+        "--skip-log", action=argparse.BooleanOptionalAction, default=None,
+        help=f'write skipped albums to "{SKIP_LOG}" in the output folder (on by default)',
+    )
+    p.add_argument("--scan-only", action="store_true", help="build the album list only, download nothing")
+    p.add_argument("--sockseek", help="path to the sockseek (or sldl) program, if not on your PATH")
+    p.add_argument("--sockseek-args", default="",
+                   help='extra options for sockseek, e.g. "--user NAME --pass PASS"')
+    return p
+
+
+def main(argv=None, input_fn=input, downloader=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    args = build_parser().parse_args(argv)
+    if not argv:
+        from flacsoulupgrade.gui import launch
+        return launch()
+    try:
+        return run_cli(args, input_fn, downloader)
     except ValueError as err:
         print(err, file=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
-        print("\nCancelled.", file=sys.stderr)
+        print("\nStopped. Progress is saved, run again to continue.", file=sys.stderr)
         return 1
 
-    mp3s = find_mp3s(folder)
-    print(f"Library: {folder}")
-    print(f"Found {len(mp3s)} mp3 file{'s' if len(mp3s) != 1 else ''}.")
-    for path in mp3s[:10]:
-        print(f"  {path.relative_to(folder)}")
-    if len(mp3s) > 10:
-        print(f"  ... and {len(mp3s) - 10} more")
+
+def run_cli(args, input_fn, downloader) -> int:
+    library = resolve_folder(args.folder) if args.folder else ask_until_valid(
+        "Path to your mp3 library folder: ", resolve_folder, input_fn)
+    out_conv = lambda raw: resolve_output_folder(raw, library)
+    output = out_conv(args.output) if args.output else ask_until_valid(
+        "Path to the output folder for FLAC downloads: ", out_conv, input_fn)
+
+    # Settings are checked after scanning; use placeholders until then.
+    run = Run(Settings(library, output, batch_size=1))
+    remaining = run.scan()
+    if args.scan_only or not remaining:
+        return 0
+
+    if downloader is None:
+        downloader = make_downloader(args.sockseek, args.sockseek_args)
+
+    s = run.settings
+    s.batch_size = parse_batch_size(args.batch_size) if args.batch_size else ask_until_valid(
+        "How many album folders to process before pausing? ", parse_batch_size, input_fn)
+    s.threshold = args.threshold if args.threshold is not None else ask_until_valid(
+        f"Match threshold, one of {', '.join(map(str, THRESHOLD_CHOICES))} "
+        f"(Enter for {DEFAULT_THRESHOLD}): ", parse_threshold, input_fn)
+    s.write_skip_log = args.skip_log if args.skip_log is not None else ask_until_valid(
+        f'Log skipped albums to "{SKIP_LOG}"? [Y/n]: ', parse_yes_no, input_fn)
+
+    def wait(_size):
+        answer = input_fn("Press Enter to continue, or type q to stop: ")
+        return answer.strip().lower() not in ("q", "quit", "stop")
+
+    run.download_all(remaining, downloader, wait)
     return 0
