@@ -1,4 +1,8 @@
-# FLACSoulUpgrade
+<p align="center"><img src="assets/icon.png" width="160" alt="FLAC Soul Brother icon: black sunglasses on a dark blue squircle"></p>
+
+# FLAC Soul Brother
+
+*Formerly FLAC Soul Upgrade.*
 
 Upgrade an mp3 library to FLAC using Soulseek. Your mp3 files are only read and
 never changed. The FLAC copies are saved to a separate output folder.
@@ -14,7 +18,7 @@ never changed. The FLAC copies are saved to a separate output folder.
 
    It reads names from the tags first and uses the folder names
    (`Artist/Album/`) when tags are missing.
-2. **Saves the list as a progress file**, `flacsoulupgrade-progress.csv`, in the
+2. **Saves the list as a progress file**, `flacsoulbrother-progress.csv`, in the
    output folder. Each album's status (`pending`, `done`, `not_found`, `failed`,
    `skipped_low_match`) and match score is saved after every album. If you run
    again, `done` albums are skipped and everything else is tried again, so
@@ -35,22 +39,22 @@ never changed. The FLAC copies are saved to a separate output folder.
 ## Download (desktop app)
 
 Download the file for your computer from the
-[Releases page](https://github.com/byransays/FLACSoulUpgrade/releases). The
+[Releases page](https://github.com/byransays/FLACSoulBrother/releases). The
 Soulseek downloader (sockseek) is built in, so there's nothing else to install.
 
 | Computer | File |
 | --- | --- |
-| Windows | `FLAC-Soul-Upgrade-windows-x64.zip`. Unzip it and run `FLAC Soul Upgrade.exe`. |
-| Mac (Apple Silicon) | `FLAC-Soul-Upgrade-macos-arm64.zip`. Unzip it and open `FLAC Soul Upgrade.app`. |
-| Mac (Intel) | `FLAC-Soul-Upgrade-macos-x64.zip` |
-| Linux | `FLAC-Soul-Upgrade-linux-x64.tar.gz`. Extract it and run `FLAC Soul Upgrade`. |
+| Windows | `FLAC-Soul-Brother-windows-x64.zip`. Unzip it and run `FLAC Soul Brother.exe`. |
+| Mac (Apple Silicon) | `FLAC-Soul-Brother-macos-arm64.zip`. Unzip it and open `FLAC Soul Brother.app`. |
+| Mac (Intel) | `FLAC-Soul-Brother-macos-x64.zip` |
+| Linux | `FLAC-Soul-Brother-linux-x64.tar.gz`. Extract it and run `FLAC Soul Brother`. |
 
 The app isn't code-signed yet, so the first launch shows a warning:
 
 - **Windows:** on the "Windows protected your PC" screen, click **More info**, then **Run anyway**.
 - **Mac:** right-click the app and choose **Open**, then click **Open** again.
   If macOS says the app is damaged, run
-  `xattr -dr com.apple.quarantine "/path/to/FLAC Soul Upgrade.app"` in Terminal.
+  `xattr -dr com.apple.quarantine "/path/to/FLAC Soul Brother.app"` in Terminal.
 
 Enter your Soulseek username and password in the app. If you don't have an
 account, any new username and password creates one on first login.
@@ -77,7 +81,7 @@ publishes them with the sockseek source code.
 
    ```
    pip install pyinstaller
-   pyinstaller packaging/flacsoulupgrade.spec
+   pyinstaller packaging/flacsoulbrother.spec
    ```
 
    The app is written to `dist/`.
@@ -85,7 +89,7 @@ publishes them with the sockseek source code.
 ## Run it
 
 ```
-python -m flacsoulupgrade
+python -m flacsoulbrother
 ```
 
 This opens the app window. In the window:
@@ -109,12 +113,18 @@ Add `--cli` or any other option to run in the terminal. Anything you leave out,
 you'll be asked for:
 
 ```
-python -m flacsoulupgrade --cli
-python -m flacsoulupgrade ~/Music --root -o ~/FLAC -b 100 -t 80 --no-skip-log
-python -m flacsoulupgrade ~/Music/Artist/Album --single -o ~/FLAC -b 50
+python -m flacsoulbrother --cli
+python -m flacsoulbrother ~/Music --root -o ~/FLAC -b 100 -t 80 --no-skip-log
+python -m flacsoulbrother ~/Music/Artist/Album --single -o ~/FLAC -b 50
 ```
 
-Run `python -m flacsoulupgrade --help` to see every option.
+Run `python -m flacsoulbrother --help` to see every option.
+
+## Icon
+
+The icon is drawn in code by `packaging/make_icon.py`. To change it, edit that
+script and run `python packaging/make_icon.py`. It rewrites `assets/icon.png`,
+`icon.ico` (Windows) and `icon.icns` (macOS).
 
 ## Licenses
 

@@ -4,8 +4,8 @@ the terminal instead, asking each question in turn."""
 import argparse
 import sys
 
-from flacsoulupgrade.library import resolve_folder, resolve_output_folder
-from flacsoulupgrade.workflow import (
+from flacsoulbrother.library import resolve_folder, resolve_output_folder
+from flacsoulbrother.workflow import (
     BATCH_CHOICES, DEFAULT_BATCH, DEFAULT_THRESHOLD, SKIP_LOG, THRESHOLD_CHOICES, Run, Settings, check_threshold,
     make_downloader,
 )
@@ -61,7 +61,7 @@ def parse_yes_no(raw: str) -> bool:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="flacsoulupgrade",
+        prog="flacsoulbrother",
         description="Upgrade an mp3 library to FLAC using Soulseek. With no options, "
         "opens the app window. With --cli, anything you leave out is asked for.",
     )
@@ -93,7 +93,7 @@ def main(argv=None, input_fn=input, downloader=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     args = build_parser().parse_args(argv)
     if not argv:
-        from flacsoulupgrade.gui import launch
+        from flacsoulbrother.gui import launch
         return launch()
     try:
         return run_cli(args, input_fn, downloader)

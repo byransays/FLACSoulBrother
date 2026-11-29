@@ -47,25 +47,25 @@ jobs:
         run: python packaging/fetch_sockseek.py --platform ${{ matrix.platform }}
 
       - name: Build app
-        run: pyinstaller --noconfirm packaging/flacsoulupgrade.spec
+        run: pyinstaller --noconfirm packaging/flacsoulbrother.spec
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "dist/FLAC Soul Upgrade" -DestinationPath "FLAC-Soul-Upgrade-${{ matrix.platform }}.zip"
+        run: Compress-Archive -Path "dist/FLAC Soul Brother" -DestinationPath "FLAC-Soul-Brother-${{ matrix.platform }}.zip"
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent "dist/FLAC Soul Upgrade.app" "FLAC-Soul-Upgrade-${{ matrix.platform }}.zip"
+        run: ditto -c -k --keepParent "dist/FLAC Soul Brother.app" "FLAC-Soul-Brother-${{ matrix.platform }}.zip"
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: tar -czf "FLAC-Soul-Upgrade-${{ matrix.platform }}.tar.gz" -C dist "FLAC Soul Upgrade"
+        run: tar -czf "FLAC-Soul-Brother-${{ matrix.platform }}.tar.gz" -C dist "FLAC Soul Brother"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FLAC-Soul-Upgrade-${{ matrix.platform }}
-          path: FLAC-Soul-Upgrade-${{ matrix.platform }}.*
+          name: FLAC-Soul-Brother-${{ matrix.platform }}
+          path: FLAC-Soul-Brother-${{ matrix.platform }}.*
           if-no-files-found: error
 
   release:

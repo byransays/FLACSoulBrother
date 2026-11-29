@@ -12,7 +12,7 @@ download from Soulseek.
   app at `vendor/sockseek/LICENSE`.
 - Source code: the exact source for the bundled version is at the `source`
   link in `packaging/sockseek.json`. It is also attached to each FLAC Soul
-  Upgrade release as `sockseek-<version>-source.tar.gz`.
+  Brother release as `sockseek-<version>-source.tar.gz`.
 
 ## mutagen
 
