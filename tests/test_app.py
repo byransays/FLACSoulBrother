@@ -108,29 +108,44 @@ def test_scan_prefers_album_artist_tag(tmp_path):
 
 def test_run_downloads_pauses_and_resumes(library, tmp_path, capsys):
     out = tmp_path / "out"
+    for n in range(1, 50):  # 3 + 49 = 52 albums, so a batch of 50 pauses once
+        folder = library / "Artist Z" / f"Album {n:02}"
+        folder.mkdir(parents=True)
+        (folder / "01 Song.mp3").write_bytes(b"")
     before = snapshot(library)
 
-    # Batch size 2, then stop at the pause: only 2 of 3 albums are processed.
-    answers = iter([str(library), "", str(out), "2", "", "", "q"])
-    fake = FakeDownloader(missing={"Second"})
+    # Batch size 50, then stop at the pause: 50 of 52 albums are processed.
+    answers = iter([str(library), "", str(out), "50", "", "", "q"])
+    fake = FakeDownloader(missing={"Second"}, tracks={f"Album {n:02}": ["01 Song"] for n in range(1, 50)})
     assert main(["--cli"], input_fn=lambda _p: next(answers), downloader=fake) == 0
-    assert fake.calls == [("Artist A", "First"), ("Artist A", "Second")]
+    assert len(fake.calls) == 50
     rows = read_progress(out)
     assert rows["First"]["status"] == "done"
     assert rows["Second"]["status"] == "not_found"
-    assert rows["Third"]["status"] == "pending"
+    assert rows["Album 47"]["status"] == "done"
+    assert [r["album"] for r in rows.values() if r["status"] == "pending"] == ["Album 48", "Album 49"]
     assert (album_dir(out, "Artist A", "First") / "01 Song.flac").exists()
 
-    # Second run resumes: skips the done album, retries the missing one, does the rest.
-    fake2 = FakeDownloader()
-    assert main([str(library), "--root", "-o", str(out), "-b", "5", "-t", "70", "--skip-log"], downloader=fake2) == 0
-    assert fake2.calls == [("Artist A", "Second"), ("Artist B", "Third")]
+    # Second run resumes: skips done albums, retries the missing one, does the rest.
+    fake2 = FakeDownloader(tracks=fake.tracks)
+    assert main([str(library), "--root", "-o", str(out), "-b", "50", "-t", "70", "--skip-log"],
+                downloader=fake2) == 0
+    assert fake2.calls == [("Artist A", "Second"), ("Artist Z", "Album 48"), ("Artist Z", "Album 49")]
     rows = read_progress(out)
     assert {r["status"] for r in rows.values()} == {"done"}
     assert rows["Second"]["attempts"] == "2"
 
     # The originals were never touched.
     assert snapshot(library) == before
+
+
+def test_batch_size_choices():
+    from flacsoulupgrade.cli import parse_batch_size
+    assert parse_batch_size("") == 50
+    assert parse_batch_size("1000") == 1000
+    for bad in ["0", "10", "75", "1050", "x"]:
+        with pytest.raises(ValueError):
+            parse_batch_size(bad)
 
 
 def test_new_albums_added_on_rescan(library, tmp_path):
@@ -146,21 +161,26 @@ def test_new_albums_added_on_rescan(library, tmp_path):
 def test_missing_sockseek_is_explained(library, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("PATH", "")
     monkeypatch.setattr("flacsoulupgrade.soulseek.bundled_executable", lambda: None)
-    assert main([str(library), "--root", "-o", str(tmp_path / "out"), "-b", "1"]) == 1
+    assert main([str(library), "--root", "-o", str(tmp_path / "out"), "-b", "50"]) == 1
     assert "sockseek" in capsys.readouterr().err
 
 
 def test_sockseek_command(tmp_path):
+    from flacsoulupgrade.soulseek import HIGHEST_QUALITY_PREFS
     cmd = SockseekDownloader("sockseek", "--user me --pass secret").command("A", "B", tmp_path)
     assert cmd == ["sockseek", "A - B", "-p", str(tmp_path), "--format", "flac",
-                   "--pref-format", "flac", "--user", "me", "--pass", "secret"]
+                   "--pref-format", "flac", *HIGHEST_QUALITY_PREFS,
+                   "--user", "me", "--pass", "secret"]
+    # hi-res is preferred, not penalised by sockseek's 48 kHz / 2500 kbps defaults
+    assert cmd[cmd.index("--pref-min-bitdepth") + 1] == "24"
+    assert int(cmd[cmd.index("--pref-max-samplerate") + 1]) > 192000
     assert "-a" in SockseekDownloader("/bin/sldl").command("A", "B", tmp_path)
 
 
 def test_low_match_is_skipped_and_logged(library, tmp_path):
     out = tmp_path / "out"
     fake = FakeDownloader(tracks={"Third": ["Completely Different", "Nothing Alike", "Extra"]})
-    args = [str(library), "--root", "-o", str(out), "-b", "10", "-t", "70"]
+    args = [str(library), "--root", "-o", str(out), "-b", "50", "-t", "70"]
     assert main(args + ["--skip-log"], downloader=fake) == 0
     rows = read_progress(out)
     assert rows["First"]["status"] == "done"
@@ -177,7 +197,7 @@ def test_low_match_is_skipped_and_logged(library, tmp_path):
 def test_skip_log_can_be_turned_off(library, tmp_path):
     out = tmp_path / "out"
     fake = FakeDownloader(tracks={"Third": ["Completely Different"]})
-    assert main([str(library), "--root", "-o", str(out), "-b", "10", "-t", "70", "--no-skip-log"],
+    assert main([str(library), "--root", "-o", str(out), "-b", "50", "-t", "70", "--no-skip-log"],
                 downloader=fake) == 0
     assert read_progress(out)["Third"]["status"] == "skipped_low_match"
     assert not (out / "skipped files.log").exists()
@@ -210,7 +230,7 @@ def test_single_album_folder(library, tmp_path):
 
     out = tmp_path / "out"
     fake = FakeDownloader()
-    assert main([str(album), "--single", "-o", str(out), "-b", "1", "-t", "10", "--skip-log"],
+    assert main([str(album), "--single", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
                 downloader=fake) == 0
     assert fake.calls == [("Artist A", "First")]
 
@@ -255,3 +275,14 @@ def test_settings_store_keeps_password_only_when_asked(tmp_path):
     assert settings_store.load(path) == {"username": "me", "remember_password": False}
     settings_store.save({"username": "me", "password": "pw", "remember_password": True}, path)
     assert settings_store.load(path)["password"] == "pw"
+
+
+def test_describe_quality_reports_best_file(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import mutagen.flac
+    from flacsoulupgrade.soulseek import describe_quality
+    infos = {"a.flac": (16, 44100), "b.flac": (24, 96000)}
+    monkeypatch.setattr(mutagen.flac, "FLAC", lambda p: SimpleNamespace(
+        info=SimpleNamespace(bits_per_sample=infos[p.name][0], sample_rate=infos[p.name][1])))
+    assert describe_quality([tmp_path / "a.flac", tmp_path / "b.flac"]) == "24-bit/96kHz"
+    assert describe_quality([]) == ""

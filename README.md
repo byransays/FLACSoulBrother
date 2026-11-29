@@ -21,6 +21,10 @@ never changed. The FLAC copies are saved to a separate output folder.
    nothing is missed. New albums added to the library are picked up too.
 3. **Downloads each album as FLAC** with [sockseek](https://github.com/fiso64/sockseek)
    (formerly `sldl`). It downloads into a temporary `.incoming` folder first.
+   It goes for the **highest-quality FLAC on offer**: 24-bit and 88.2 kHz+
+   (hi-res) copies rank above 16-bit/44.1 kHz ones, and CD-quality FLAC is still
+   used when that's all there is. The quality you got (e.g. `24-bit/96kHz`) is
+   recorded in the progress file.
 4. **Scores the match** against your original album, from 0 to 100%. The score
    weighs the artist and album name (30%), the track titles (50%) and the track
    count (20%). Downloads at or above the **match threshold** are kept in
@@ -51,8 +55,10 @@ The app isn't code-signed yet, so the first launch shows a warning:
 Enter your Soulseek username and password in the app. If you don't have an
 account, any new username and password creates one on first login.
 
-To make a new release, push a tag such as `v0.2.0`. GitHub Actions then builds
-all four downloads and publishes them, along with the sockseek source code.
+To publish a new release, go to **Actions > Build desktop app > Run workflow**,
+enter a tag such as `v0.3.0` under "release_tag", and click **Run workflow**.
+(Pushing a `v*` tag works too.) GitHub Actions builds all four downloads and
+publishes them with the sockseek source code.
 
 ## Running from source
 
@@ -87,7 +93,8 @@ This opens the app window. In the window:
 1. Choose the **mp3 folder**, and pick **Root folder** or **Single album
    folder**. Then choose an **output folder**, which can't be inside the mp3
    folder.
-2. Set **Albums per batch**, which is how many albums to process before pausing.
+2. Pick **Albums per batch** from the dropdown (50 to 1000 in steps of 50,
+   default 50). This is how many albums to process before pausing.
 3. Pick the **Match threshold** from the dropdown (10% to 100%, default 70%).
 4. Tick or untick **Write skipped albums to "skipped files.log"**.
 5. Click **Start**. After each batch, the run pauses until you click
@@ -103,8 +110,8 @@ you'll be asked for:
 
 ```
 python -m flacsoulupgrade --cli
-python -m flacsoulupgrade ~/Music --root -o ~/FLAC -b 20 -t 80 --no-skip-log
-python -m flacsoulupgrade ~/Music/Artist/Album --single -o ~/FLAC -b 1
+python -m flacsoulupgrade ~/Music --root -o ~/FLAC -b 100 -t 80 --no-skip-log
+python -m flacsoulupgrade ~/Music/Artist/Album --single -o ~/FLAC -b 50
 ```
 
 Run `python -m flacsoulupgrade --help` to see every option.

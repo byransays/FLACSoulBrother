@@ -17,9 +17,11 @@ from flacsoulupgrade import progress as prog
 from flacsoulupgrade.library import Album, scan_albums
 from flacsoulupgrade.matching import score_album, track_title
 from flacsoulupgrade.soulseek import (
-    SockseekDownloader, album_dir, find_executable, list_flacs, safe_name,
+    SockseekDownloader, album_dir, describe_quality, find_executable, list_flacs, safe_name,
 )
 
+BATCH_CHOICES = list(range(50, 1001, 50))  # albums per batch dropdown: 50 to 1000
+DEFAULT_BATCH = 50
 THRESHOLD_CHOICES = list(range(10, 101, 10))  # the match threshold dropdown: 10% to 100%
 DEFAULT_THRESHOLD = 70
 SKIP_LOG = "skipped files.log"
@@ -143,9 +145,11 @@ class Run:
                 shutil.rmtree(dest) if dest.is_dir() else dest.unlink()
             shutil.move(str(item), str(dest))
         shutil.rmtree(staging, ignore_errors=True)
-        kept = len(list_flacs(final))
-        self.progress.record(row, prog.DONE, kept, "", score)
-        self.log(f"  Done: {kept} FLAC files, {score}% match")
+        flacs = list_flacs(final)
+        quality = describe_quality(flacs)
+        self.progress.record(row, prog.DONE, len(flacs), "", score, quality)
+        self.log(f"  Done: {len(flacs)} FLAC files, {score}% match"
+                 + (f", {quality}" if quality else ""))
 
     def _write_skip_log(self, row: dict, score: int, flac_count: int) -> None:
         stamp = datetime.now().isoformat(sep=" ", timespec="seconds")
