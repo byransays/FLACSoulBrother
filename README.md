@@ -1,4 +1,4 @@
-# FLACSoulUpgrade
+# FLACSoulBrother
 
 Upgrade an mp3 library to FLAC using Soulseek. Your mp3 files are only read and
 never changed. The FLAC copies are saved to a separate output folder.
