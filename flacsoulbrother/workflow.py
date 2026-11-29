@@ -7,6 +7,7 @@ after every album, and the run pauses after every batch until told to continue.
 """
 
 import hashlib
+import os
 import shutil
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,10 +15,10 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from flacsoulbrother import progress as prog
-from flacsoulbrother.library import Album, scan_albums
-from flacsoulbrother.matching import score_album, track_title
+from flacsoulbrother.library import DISC_FOLDER, Album, scan_albums
+from flacsoulbrother.matching import is_partial_album, match_tracks, score_album, track_info
 from flacsoulbrother.soulseek import (
-    SockseekDownloader, album_dir, describe_quality, find_executable, list_flacs, safe_name,
+    Result, SockseekDownloader, album_dir, describe_quality, find_executable, list_flacs, safe_name,
 )
 
 BATCH_CHOICES = list(range(50, 1001, 50))  # albums per batch dropdown: 50 to 1000
@@ -58,6 +59,20 @@ def make_downloader(sockseek: Optional[str] = None, extra_args: str = "", on_out
     return SockseekDownloader(exe, extra_args, on_output, username, password)
 
 
+def album_root(staging: Path, flacs: List[Path]) -> Path:
+    """The folder inside the download that actually holds the album.
+
+    sockseek saves an album in its own folder (named after the uploader's
+    folder) inside the download folder, which would give Artist/Album/Album/.
+    This finds the folder the tracks share, stepping up out of CD1/Disc 2
+    folders, so its contents go straight into Artist/Album/.
+    """
+    common = Path(os.path.commonpath([str(f.parent) for f in flacs]))
+    while common != staging and DISC_FOLDER.match(common.name):
+        common = common.parent
+    return common
+
+
 class Run:
     def __init__(self, settings: Settings, log: Callable[[str], None] = print):
         check_threshold(settings.threshold)
@@ -78,7 +93,7 @@ class Run:
         self.progress = prog.Progress.load(s.output)
         added = self.progress.merge_scan(albums)
         self.progress.save()
-        remaining = self.progress.remaining()
+        remaining = self.progress.remaining(self.albums.keys())
         self.log(
             f"Found {len(albums)} album{'' if len(albums) == 1 else 's'} ({added} new). "
             f"{len(remaining)} still to do. List saved to {self.progress.path}"
@@ -107,17 +122,42 @@ class Run:
                     self.log("Stopped. Progress is saved, run again to continue.")
                     break
         self._cleanup_staging()
-        counts = self.progress.counts()
+        counts = self.counts()
         self.log("\nSummary: " + ", ".join(f"{n} {st}" for st, n in sorted(counts.items())))
 
+    def counts(self) -> Dict[str, int]:
+        """Status counts for the albums in the folder being upgraded right now."""
+        return self.progress.counts(self.albums.keys()) if self.progress else {}
+
     def process_album(self, row: dict, downloader) -> None:
+        """Upgrade one album folder, replacing my mp3s 1:1 with FLACs.
+
+        If the folder holds the whole album, the album is downloaded in one go;
+        if it only holds some songs, each song is fetched on its own. Either way
+        only FLACs that match one of my mp3s are kept, each named after the mp3
+        it replaces, so no extra songs end up in the output.
+        """
         s = self.settings
         artist, album = row["album_artist"], row["album"]
         tag = hashlib.sha1(row["source_folder"].encode("utf-8")).hexdigest()[:8]
         staging = s.output / STAGING / safe_name(f"{artist} - {album} {tag}")
         if staging.exists():
             shutil.rmtree(staging)  # leftovers from an interrupted run
-        result = downloader.download(artist, album, staging)
+
+        source = self.albums.get(row["source_folder"])
+        mine = [track_info(t) for t in source.tracks] if source else []
+        per_song = bool(mine) and is_partial_album(mine) and hasattr(downloader, "download_track")
+        if per_song:
+            self.log(f"  You have {len(mine)} song{'' if len(mine) == 1 else 's'} from this "
+                     "album, fetching them one by one")
+            files, error = [], ""
+            for i, track in enumerate(mine, start=1):
+                got = downloader.download_track(artist, track.title, staging / f"song {i:02}")
+                files += got.files
+                error = error or got.error
+            result = Result(files, "" if files else (error or "no FLAC found"))
+        else:
+            result = downloader.download(artist, album, staging)
 
         if not result.files:
             shutil.rmtree(staging, ignore_errors=True)
@@ -126,13 +166,14 @@ class Run:
             self.log(f"  Not upgraded: {result.error}")
             return
 
-        source = self.albums.get(row["source_folder"])
-        titles = [track_title(t) for t in source.tracks] if source else []
+        titles = [t.title for t in mine]
         score = score_album(artist, album, titles, int(row["mp3_tracks"] or 0), result.files)
+        matches = match_tracks(mine, result.files) if mine else {}
 
-        if score < s.threshold:
+        if score < s.threshold or not matches:
             shutil.rmtree(staging, ignore_errors=True)
-            reason = f"match {score}% is below {s.threshold}%"
+            reason = (f"match {score}% is below {s.threshold}%" if score < s.threshold
+                      else "none of your songs were in the download")
             self.progress.record(row, prog.SKIPPED, len(result.files), reason, score)
             if s.write_skip_log:
                 self._write_skip_log(row, score, len(result.files))
@@ -141,17 +182,34 @@ class Run:
 
         final = album_dir(s.output, artist, album)
         final.mkdir(parents=True, exist_ok=True)
-        for item in staging.iterdir():
-            dest = final / item.name
+        kept = []
+        for mp3, flac in matches.items():
+            dest = final / mp3.relative_to(source.source).with_suffix(".flac")
+            dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
-                shutil.rmtree(dest) if dest.is_dir() else dest.unlink()
-            shutil.move(str(item), str(dest))
+                dest.unlink()
+            shutil.move(str(flac), str(dest))
+            kept.append(dest)
+        self._copy_cover_art(album_root(staging, result.files), final)
         shutil.rmtree(staging, ignore_errors=True)
-        flacs = list_flacs(final)
-        quality = describe_quality(flacs)
-        self.progress.record(row, prog.DONE, len(flacs), "", score, quality)
-        self.log(f"  Done: {len(flacs)} FLAC files, {score}% match"
-                 + (f", {quality}" if quality else ""))
+
+        quality = describe_quality(kept)
+        extra = len(result.files) - len(kept)
+        missing = len(mine) - len(kept)
+        status = prog.DONE if missing == 0 else prog.PARTIAL
+        note = f"{missing} of your songs not found" if missing else ""
+        self.progress.record(row, status, len(kept), note, score, quality)
+        self.log(f"  Done: {len(kept)} of {len(mine)} songs upgraded, {score}% match"
+                 + (f", {quality}" if quality else "")
+                 + (f" ({extra} extra song{'' if extra == 1 else 's'} not kept)" if extra else "")
+                 + (f"; {missing} not found, will retry next run" if missing else ""))
+
+    @staticmethod
+    def _copy_cover_art(folder: Path, final: Path) -> None:
+        for item in folder.iterdir():
+            if item.is_file() and item.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                if not (final / item.name).exists():
+                    shutil.copy2(item, final / item.name)
 
     def _write_skip_log(self, row: dict, score: int, flac_count: int) -> None:
         stamp = datetime.now().isoformat(sep=" ", timespec="seconds")

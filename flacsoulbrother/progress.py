@@ -35,6 +35,7 @@ DONE = "done"
 NOT_FOUND = "not_found"
 FAILED = "failed"
 SKIPPED = "skipped_low_match"
+PARTIAL = "partial"  # some of my songs were upgraded, the rest are retried next run
 
 
 class Progress:
@@ -81,12 +82,19 @@ class Progress:
             added += 1
         return added
 
-    def remaining(self) -> List[dict]:
-        return [row for row in self.rows.values() if row["status"] != DONE]
+    def _rows(self, keys=None) -> List[dict]:
+        if keys is None:
+            return list(self.rows.values())
+        return [row for key, row in self.rows.items() if key in keys]
 
-    def counts(self) -> Dict[str, int]:
+    def remaining(self, keys=None) -> List[dict]:
+        """Albums not done yet. ``keys`` limits it to the albums from this scan, so
+        albums left over from a different folder in the same output aren't picked up."""
+        return [row for row in self._rows(keys) if row["status"] != DONE]
+
+    def counts(self, keys=None) -> Dict[str, int]:
         counts = {}
-        for row in self.rows.values():
+        for row in self._rows(keys):
             counts[row["status"]] = counts.get(row["status"], 0) + 1
         return counts
 

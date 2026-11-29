@@ -313,3 +313,171 @@ def test_settings_from_before_rename_are_loaded(tmp_path, monkeypatch):
     settings_store.save({"username": "me2"})
     assert (tmp_path / "flacsoulbrother" / "settings.json").exists()
     assert settings_store.load() == {"username": "me2"}
+
+
+def test_other_folder_albums_in_same_output_are_left_alone(library, tmp_path):
+    """Choosing a different mp3 folder with the same output folder must only
+    process the new folder's albums, not ones left over from the earlier one."""
+    out = tmp_path / "out"
+    assert main([str(library / "Artist A"), "--root", "-o", str(out), "--scan-only"]) == 0
+    other = tmp_path / "Other"
+    (other / "New Artist" / "New Album").mkdir(parents=True)
+    (other / "New Artist" / "New Album" / "01 Song.mp3").write_bytes(b"")
+    fake = FakeDownloader()
+    assert main([str(other), "--root", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=fake) == 0
+    assert fake.calls == [("New Artist", "New Album")]
+    rows = read_progress(out)
+    assert rows["First"]["status"] == "pending"  # kept for when that folder is chosen again
+
+
+def test_scan_skips_unreadable_folders(library, monkeypatch):
+    import os
+    real_walk = os.walk
+
+    def walk(top, onerror=None, **kw):
+        if onerror:
+            onerror(PermissionError("Access is denied"))
+        yield from real_walk(top, onerror=onerror, **kw)
+
+    monkeypatch.setattr(os, "walk", walk)
+    assert len(find_mp3s(library)) == 6
+
+
+class NestedDownloader(FakeDownloader):
+    """Like sockseek: puts the album in its own folder inside the target, next to
+    an index file, and optionally splits it into disc folders."""
+
+    def __init__(self, discs=False):
+        super().__init__()
+        self.discs = discs
+
+    def download(self, artist, album, target):
+        self.calls.append((artist, album))
+        folder = target / f"{artist} - {album} [FLAC 24-96]"
+        files = []
+        for i, name in enumerate(["01 Song", "02 Song"]):
+            sub = folder / f"CD{i + 1}" if self.discs else folder
+            sub.mkdir(parents=True, exist_ok=True)
+            (sub / f"{name}.flac").write_bytes(b"")
+            files.append(sub / f"{name}.flac")
+        (folder / "cover.jpg").write_bytes(b"")
+        (target / "_index.csv").write_text("x")
+        return Result(files)
+
+
+def test_album_is_saved_directly_in_artist_album_folder(library, tmp_path):
+    out = tmp_path / "out"
+    album = library / "Artist A" / "First"
+    assert main([str(album), "--single", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=NestedDownloader()) == 0
+    final = album_dir(out, "Artist A", "First")
+    assert sorted(p.name for p in final.iterdir()) == ["01 Song.flac", "02 Song.flac", "cover.jpg"]
+
+
+def test_disc_folders_mirror_my_mp3_layout(library, tmp_path):
+    out = tmp_path / "out"
+    album = library / "Artist A" / "First"
+    (album / "CD2").mkdir()
+    (album / "02 Song.MP3").rename(album / "CD2" / "02 Song.MP3")
+    assert main([str(album), "--single", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=NestedDownloader(discs=True)) == 0
+    final = album_dir(out, "Artist A", "First")
+    assert (final / "01 Song.flac").exists()
+    assert (final / "CD2" / "02 Song.flac").exists()
+    assert (final / "cover.jpg").exists()
+
+
+def tag(path, title, number):
+    from mutagen.easyid3 import EasyID3
+    path.write_bytes(b"")
+    t = EasyID3()
+    t["title"], t["tracknumber"] = title, number
+    t["artist"], t["album"] = "Band", "Record"
+    t.save(path)
+
+
+class SongAwareDownloader(FakeDownloader):
+    """Album downloads return the whole 4-song album; song downloads return one."""
+
+    album_songs = ["Opening", "Second Song", "Third Song", "Closer"]
+
+    def __init__(self):
+        super().__init__()
+        self.song_calls = []
+
+    def download(self, artist, album, target):
+        self.calls.append((artist, album))
+        target.mkdir(parents=True, exist_ok=True)
+        files = []
+        for i, name in enumerate(self.album_songs, start=1):
+            f = target / f"{i:02} - {name}.flac"
+            f.write_bytes(b"")
+            files.append(f)
+        return Result(files)
+
+    def download_track(self, artist, title, target):
+        self.song_calls.append((artist, title))
+        target.mkdir(parents=True, exist_ok=True)
+        f = target / f"{artist} - {title}.flac"
+        f.write_bytes(b"")
+        return Result([f])
+
+
+def test_only_my_songs_are_kept_from_an_album_download(tmp_path):
+    lib = tmp_path / "lib" / "Band" / "Record"
+    lib.mkdir(parents=True)
+    for i, name in enumerate(SongAwareDownloader.album_songs, start=1):
+        if name != "Third Song":  # I have 3 of the 4 songs, but the tags don't say how many exist
+            tag(lib / f"{i:02} {name}.mp3", name, str(i))
+    out = tmp_path / "out"
+    fake = SongAwareDownloader()
+    assert main([str(lib), "--single", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=FakeAlbumOnly(fake)) == 0
+    final = album_dir(out, "Band", "Record")
+    assert sorted(p.name for p in final.iterdir()) == ["01 Opening.flac", "02 Second Song.flac", "04 Closer.flac"]
+    assert read_progress(out)["Record"]["status"] == "done"
+
+
+class FakeAlbumOnly:
+    """Wraps a downloader but only offers whole-album downloads."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def download(self, *a):
+        return self.inner.download(*a)
+
+
+def test_partial_album_is_fetched_song_by_song(tmp_path):
+    lib = tmp_path / "lib" / "Band" / "Record"
+    lib.mkdir(parents=True)
+    tag(lib / "03 Third Song.mp3", "Third Song", "3/4")  # 1 of 4 songs
+    out = tmp_path / "out"
+    fake = SongAwareDownloader()
+    assert main([str(lib), "--single", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=fake) == 0
+    assert fake.calls == []  # never downloaded the whole album
+    assert fake.song_calls == [("Band", "Third Song")]
+    final = album_dir(out, "Band", "Record")
+    assert [p.name for p in final.iterdir()] == ["03 Third Song.flac"]
+
+
+def test_whole_album_uses_one_album_download(tmp_path):
+    lib = tmp_path / "lib" / "Band" / "Record"
+    lib.mkdir(parents=True)
+    for i, name in enumerate(SongAwareDownloader.album_songs, start=1):
+        tag(lib / f"{i:02} {name}.mp3", name, f"{i}/4")
+    out = tmp_path / "out"
+    fake = SongAwareDownloader()
+    assert main([str(lib), "--single", "-o", str(out), "-b", "50", "-t", "10", "--skip-log"],
+                downloader=fake) == 0
+    assert fake.calls == [("Band", "Record")] and fake.song_calls == []
+    assert len(list(album_dir(out, "Band", "Record").iterdir())) == 4
+
+
+def test_song_mode_command(tmp_path):
+    cmd = SockseekDownloader("sockseek").command("A", "Title", tmp_path, song=True)
+    assert "--song" in cmd and "-a" not in cmd
+    old = SockseekDownloader("/bin/sldl").command("A", "Title", tmp_path, song=True)
+    assert "--song" not in old and "-a" not in old

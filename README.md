@@ -31,10 +31,17 @@ never changed. The FLAC copies are saved to a separate output folder.
    recorded in the progress file.
 4. **Scores the match** against your original album, from 0 to 100%. The score
    weighs the artist and album name (30%), the track titles (50%) and the track
-   count (20%). Downloads at or above the **match threshold** are kept in
-   `Output/Artist/Album/`. Downloads below it are deleted and listed in
-   `skipped files.log`, which you can turn off.
-5. **Pauses after each batch** of albums until you click **Continue**.
+   count (20%). Downloads below the **match threshold** are deleted and listed
+   in `skipped files.log`, which you can turn off.
+5. **Replaces your songs 1:1.** Each of your mp3s is paired with one FLAC,
+   which is saved in `Output/Artist/Album/` under the mp3's own file name
+   (for example `03 Song.flac`), along with the cover art. Songs on the album
+   that you don't have aren't kept. If a folder holds only part of an album
+   (going by "3/12"-style track numbers, or 3 songs or fewer when the tags
+   don't say), those songs are fetched one by one instead of downloading the
+   whole album. Songs that weren't found leave the album marked `partial`, and
+   they're tried again on the next run.
+6. **Pauses after each batch** of albums until you click **Continue**.
 
 ## Download (desktop app)
 

@@ -421,7 +421,7 @@ class App:
         self.root.after(100, self._drain)
 
     def _post_stats(self):
-        counts = self.run.progress.counts() if self.run and self.run.progress else {}
+        counts = self.run.counts() if self.run else {}
         self.post("stats", {
             "done": counts.get(prog.DONE, 0),
             "skipped": counts.get(prog.SKIPPED, 0),
