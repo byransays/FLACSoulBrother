@@ -5,8 +5,14 @@ never changed. The FLAC copies are saved to a separate output folder.
 
 ## What it does
 
-1. **Scans your mp3 library** and lists every album folder with its album artist
-   and album name. It reads these from the tags first and uses the folder names
+1. **Scans your mp3s** and lists every album with its album artist and album
+   name. Point it at either:
+   - a **root folder**, which it scans recursively, treating every subfolder of
+     mp3s as an album. Disc folders such as `CD1` and `Disc 2` are counted as
+     part of their album.
+   - a **single album folder**.
+
+   It reads names from the tags first and uses the folder names
    (`Artist/Album/`) when tags are missing.
 2. **Saves the list as a progress file**, `flacsoulupgrade-progress.csv`, in the
    output folder. Each album's status (`pending`, `done`, `not_found`, `failed`,
@@ -51,8 +57,9 @@ python -m flacsoulupgrade
 
 This opens the app window. In the window:
 
-1. Choose the **mp3 library folder** and an **output folder**. The output folder
-   can't be inside the library.
+1. Choose the **mp3 folder**, and pick **Root folder** or **Single album
+   folder**. Then choose an **output folder**, which can't be inside the mp3
+   folder.
 2. Set **Albums per batch**, which is how many albums to process before pausing.
 3. Pick the **Match threshold** from the dropdown (10% to 100%, default 70%).
 4. Tick or untick **Write skipped albums to "skipped files.log"**.
@@ -69,7 +76,8 @@ you'll be asked for:
 
 ```
 python -m flacsoulupgrade --cli
-python -m flacsoulupgrade ~/Music -o ~/FLAC -b 20 -t 80 --no-skip-log
+python -m flacsoulupgrade ~/Music --root -o ~/FLAC -b 20 -t 80 --no-skip-log
+python -m flacsoulupgrade "~/Music/Artist/Album" --single -o ~/FLAC -b 1
 ```
 
 Run `python -m flacsoulupgrade --help` to see every option.

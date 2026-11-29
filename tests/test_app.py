@@ -111,7 +111,7 @@ def test_run_downloads_pauses_and_resumes(library, tmp_path, capsys):
     before = snapshot(library)
 
     # Batch size 2, then stop at the pause: only 2 of 3 albums are processed.
-    answers = iter([str(library), str(out), "2", "", "", "q"])
+    answers = iter([str(library), "", str(out), "2", "", "", "q"])
     fake = FakeDownloader(missing={"Second"})
     assert main(["--cli"], input_fn=lambda _p: next(answers), downloader=fake) == 0
     assert fake.calls == [("Artist A", "First"), ("Artist A", "Second")]
@@ -123,7 +123,7 @@ def test_run_downloads_pauses_and_resumes(library, tmp_path, capsys):
 
     # Second run resumes: skips the done album, retries the missing one, does the rest.
     fake2 = FakeDownloader()
-    assert main([str(library), "-o", str(out), "-b", "5", "-t", "70", "--skip-log"], downloader=fake2) == 0
+    assert main([str(library), "--root", "-o", str(out), "-b", "5", "-t", "70", "--skip-log"], downloader=fake2) == 0
     assert fake2.calls == [("Artist A", "Second"), ("Artist B", "Third")]
     rows = read_progress(out)
     assert {r["status"] for r in rows.values()} == {"done"}
@@ -135,17 +135,17 @@ def test_run_downloads_pauses_and_resumes(library, tmp_path, capsys):
 
 def test_new_albums_added_on_rescan(library, tmp_path):
     out = tmp_path / "out"
-    assert main([str(library), "--cli", "-o", str(out), "--scan-only"]) == 0
+    assert main([str(library), "--root", "-o", str(out), "--scan-only"]) == 0
     (library / "Artist C" / "Fourth").mkdir(parents=True)
     (library / "Artist C" / "Fourth" / "a.mp3").write_bytes(b"")
-    assert main([str(library), "--cli", "-o", str(out), "--scan-only"]) == 0
+    assert main([str(library), "--root", "-o", str(out), "--scan-only"]) == 0
     rows = read_progress(out)
     assert set(rows) == {"First", "Second", "Third", "Fourth"}
 
 
 def test_missing_sockseek_is_explained(library, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("PATH", "")
-    assert main([str(library), "-o", str(tmp_path / "out"), "-b", "1"]) == 1
+    assert main([str(library), "--root", "-o", str(tmp_path / "out"), "-b", "1"]) == 1
     assert "sockseek" in capsys.readouterr().err
 
 
@@ -159,7 +159,7 @@ def test_sockseek_command(tmp_path):
 def test_low_match_is_skipped_and_logged(library, tmp_path):
     out = tmp_path / "out"
     fake = FakeDownloader(tracks={"Third": ["Completely Different", "Nothing Alike", "Extra"]})
-    args = [str(library), "-o", str(out), "-b", "10", "-t", "70"]
+    args = [str(library), "--root", "-o", str(out), "-b", "10", "-t", "70"]
     assert main(args + ["--skip-log"], downloader=fake) == 0
     rows = read_progress(out)
     assert rows["First"]["status"] == "done"
@@ -176,7 +176,7 @@ def test_low_match_is_skipped_and_logged(library, tmp_path):
 def test_skip_log_can_be_turned_off(library, tmp_path):
     out = tmp_path / "out"
     fake = FakeDownloader(tracks={"Third": ["Completely Different"]})
-    assert main([str(library), "-o", str(out), "-b", "10", "-t", "70", "--no-skip-log"],
+    assert main([str(library), "--root", "-o", str(out), "-b", "10", "-t", "70", "--no-skip-log"],
                 downloader=fake) == 0
     assert read_progress(out)["Third"]["status"] == "skipped_low_match"
     assert not (out / "skipped files.log").exists()
@@ -198,3 +198,34 @@ def test_scoring():
     assert score_album("Artist", "Album", ["Intro", "Song Two (Remastered)"], 2, good) >= 90
     bad = [Path("/x/Other Band - Live/01 Thing.flac")]
     assert score_album("Artist", "Album", ["Intro", "Song Two"], 2, bad) < 40
+
+
+def test_single_album_folder(library, tmp_path):
+    album = library / "Artist A" / "First"
+    (album / "CD2").mkdir()
+    (album / "CD2" / "03 Song.mp3").write_bytes(b"")
+    [only] = scan_albums(album, recursive=False)
+    assert (only.artist, only.album, only.track_count) == ("Artist A", "First", 3)
+
+    out = tmp_path / "out"
+    fake = FakeDownloader()
+    assert main([str(album), "--single", "-o", str(out), "-b", "1", "-t", "10", "--skip-log"],
+                downloader=fake) == 0
+    assert fake.calls == [("Artist A", "First")]
+
+
+def test_root_folder_folds_disc_subfolders(library):
+    album = library / "Artist B" / "Double"
+    for disc in ("CD1", "Disc 2"):
+        (album / disc).mkdir(parents=True)
+        (album / disc / "01 Song.mp3").write_bytes(b"")
+    albums = {a.album: a.track_count for a in scan_albums(library)}
+    assert albums == {"First": 2, "Second": 2, "Third": 2, "Double": 2}
+
+
+def test_cli_asks_single_or_root(library, tmp_path):
+    album = library / "Artist B" / "Third"
+    answers = iter([str(album), "s", str(tmp_path / "out")])
+    assert main(["--cli", "--scan-only"], input_fn=lambda _p: next(answers)) == 0
+    rows = read_progress(tmp_path / "out")
+    assert list(rows) == ["Third"]

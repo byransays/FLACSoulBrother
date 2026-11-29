@@ -38,6 +38,16 @@ def parse_threshold(raw: str) -> int:
         raise ValueError("Pick one of: " + ", ".join(f"{t}" for t in THRESHOLD_CHOICES))
 
 
+def parse_mode(raw: str) -> bool:
+    """Returns True for a single album folder, False for a root folder."""
+    raw = raw.strip().lower()
+    if raw in ("", "r", "root"):
+        return False
+    if raw in ("s", "single"):
+        return True
+    raise ValueError("Type s for a single album folder or r for a root folder.")
+
+
 def parse_yes_no(raw: str) -> bool:
     raw = raw.strip().lower()
     if raw in ("", "y", "yes"):
@@ -53,7 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Upgrade an mp3 library to FLAC using Soulseek. With no options, "
         "opens the app window. With --cli, anything you leave out is asked for.",
     )
-    p.add_argument("folder", nargs="?", help="mp3 library folder (only read, never changed)")
+    p.add_argument("folder", nargs="?", help="mp3 folder to upgrade (only read, never changed)")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--root", dest="single", action="store_false", default=None,
+                      help="the folder is a root: scan its subfolders for albums")
+    mode.add_argument("--single", dest="single", action="store_true",
+                      help="the folder is one album")
     p.add_argument("--cli", action="store_true", help="run in the terminal instead of a window")
     p.add_argument("-o", "--output", help="folder for the FLAC downloads, progress file and log")
     p.add_argument("-b", "--batch-size", help="album folders to process before pausing")
@@ -90,13 +105,18 @@ def main(argv=None, input_fn=input, downloader=None) -> int:
 
 def run_cli(args, input_fn, downloader) -> int:
     library = resolve_folder(args.folder) if args.folder else ask_until_valid(
-        "Path to your mp3 library folder: ", resolve_folder, input_fn)
+        "Path to your mp3 folder (a single album, or a root folder of albums): ",
+        resolve_folder, input_fn)
+    if args.single is None:
+        args.single = ask_until_valid(
+            "Is this a single album folder (s) or a root folder to scan for albums (r)? [r]: ",
+            parse_mode, input_fn)
     out_conv = lambda raw: resolve_output_folder(raw, library)
     output = out_conv(args.output) if args.output else ask_until_valid(
         "Path to the output folder for FLAC downloads: ", out_conv, input_fn)
 
     # Settings are checked after scanning; use placeholders until then.
-    run = Run(Settings(library, output, batch_size=1))
+    run = Run(Settings(library, output, batch_size=1, recursive=not args.single))
     remaining = run.scan()
     if args.scan_only or not remaining:
         return 0

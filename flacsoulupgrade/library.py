@@ -3,6 +3,7 @@
 Nothing in here writes to the library. The originals are only ever read.
 """
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -10,7 +11,7 @@ from typing import List, Optional
 
 @dataclass
 class Album:
-    key: str  # album folder relative to the library root, used as the stable id
+    key: str  # full path of the album folder, used as the stable id
     artist: str
     album: str
     source: Path
@@ -65,27 +66,35 @@ def find_mp3s(folder: Path) -> List[Path]:
     )
 
 
-def scan_albums(library: Path) -> List[Album]:
-    """Group the library's mp3s by folder and work out each album's name.
+DISC_FOLDER = re.compile(r"^(cd|disc|disk)\s*[-_.]?\s*\d+\b", re.IGNORECASE)
 
-    The album artist and album come from the first track's tags (album artist,
-    falling back to artist). If tags are missing, the folder names are used:
-    ``.../Artist/Album/track.mp3``.
+
+def scan_albums(folder: Path, recursive: bool = True) -> List[Album]:
+    """Work out the albums to upgrade and each one's album artist and album name.
+
+    ``recursive=True`` (root folder): every subfolder holding mp3s is an album.
+    Disc subfolders such as ``CD1``/``Disc 2`` are folded into their album.
+    ``recursive=False`` (single album folder): all mp3s in the folder, including
+    any disc subfolders, are one album.
+
+    Names come from the first tagged track (album artist, falling back to
+    artist, and album). Without tags the folder names are used: ``Artist/Album``.
     """
+    folder = folder.resolve()
     by_folder = {}
-    for mp3 in find_mp3s(library):
-        by_folder.setdefault(mp3.parent, []).append(mp3)
+    for mp3 in find_mp3s(folder):
+        album_folder = folder if not recursive else mp3.parent
+        while recursive and album_folder != folder and DISC_FOLDER.match(album_folder.name):
+            album_folder = album_folder.parent
+        by_folder.setdefault(album_folder, []).append(mp3)
 
     albums = []
-    for folder, tracks in sorted(by_folder.items()):
+    for album_folder, tracks in sorted(by_folder.items()):
         tag_artist, tag_album = _read_tags(tracks)
-        parts = folder.relative_to(library).parts
-        folder_album = parts[-1] if parts else ""
-        folder_artist = parts[-2] if len(parts) >= 2 else ""
-        artist = tag_artist or folder_artist or "Unknown Artist"
-        album = tag_album or folder_album or "Unknown Album"
-        key = folder.relative_to(library).as_posix() or "."
-        albums.append(Album(key, artist, album, folder, len(tracks), tracks))
+        artist = tag_artist or album_folder.parent.name or "Unknown Artist"
+        album = tag_album or album_folder.name or "Unknown Album"
+        albums.append(Album(album_folder.as_posix(), artist, album, album_folder,
+                            len(tracks), tracks))
     return albums
 
 

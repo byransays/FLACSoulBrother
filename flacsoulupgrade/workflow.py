@@ -6,6 +6,7 @@ threshold) or throw it away and log it to "skipped files.log". Progress is saved
 after every album, and the run pauses after every batch until told to continue.
 """
 
+import hashlib
 import shutil
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,6 +33,7 @@ class Settings:
     batch_size: int
     threshold: int = DEFAULT_THRESHOLD
     write_skip_log: bool = True
+    recursive: bool = True  # False: the library folder is a single album
 
 
 def check_threshold(value: int) -> int:
@@ -64,15 +66,16 @@ class Run:
     def scan(self) -> List[dict]:
         """Scan the library, merge it into the progress file, return what's left to do."""
         s = self.settings
-        self.log(f"Scanning {s.library} ...")
-        albums = scan_albums(s.library)
+        what = "root folder and its subfolders" if s.recursive else "single album folder"
+        self.log(f"Scanning {what}: {s.library} ...")
+        albums = scan_albums(s.library, s.recursive)
         self.albums = {a.key: a for a in albums}
         self.progress = prog.Progress.load(s.output)
         added = self.progress.merge_scan(albums)
         self.progress.save()
         remaining = self.progress.remaining()
         self.log(
-            f"Found {len(albums)} album folders ({added} new). "
+            f"Found {len(albums)} album{'' if len(albums) == 1 else 's'} ({added} new). "
             f"{len(remaining)} still to do. List saved to {self.progress.path}"
         )
         return remaining
@@ -103,7 +106,8 @@ class Run:
     def process_album(self, row: dict, downloader) -> None:
         s = self.settings
         artist, album = row["album_artist"], row["album"]
-        staging = s.output / STAGING / safe_name(row["source_folder"])
+        tag = hashlib.sha1(row["source_folder"].encode("utf-8")).hexdigest()[:8]
+        staging = s.output / STAGING / safe_name(f"{artist} - {album} {tag}")
         if staging.exists():
             shutil.rmtree(staging)  # leftovers from an interrupted run
         result = downloader.download(artist, album, staging)

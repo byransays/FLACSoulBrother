@@ -32,6 +32,7 @@ class App:
         frame.columnconfigure(1, weight=1)
 
         self.library = tk.StringVar()
+        self.mode = tk.StringVar(value="root")
         self.output = tk.StringVar()
         self.batch_size = tk.StringVar(value="10")
         self.threshold = tk.StringVar(value=f"{DEFAULT_THRESHOLD}%")
@@ -40,8 +41,18 @@ class App:
         self.sockseek_args = tk.StringVar()
 
         row = 0
-        row = self._folder_row(frame, row, "mp3 library folder", self.library,
-                               "Choose your mp3 library folder")
+        row = self._folder_row(frame, row, "mp3 folder", self.library,
+                               "Choose an album folder or a root folder of albums")
+        modes = ttk.Frame(frame)
+        modes.grid(row=row, column=1, sticky="w")
+        self.mode_buttons = [
+            ttk.Radiobutton(modes, text="Root folder (scan subfolders for albums)",
+                            variable=self.mode, value="root"),
+            ttk.Radiobutton(modes, text="Single album folder", variable=self.mode, value="single"),
+        ]
+        for b in self.mode_buttons:
+            b.pack(side="left", padx=(0, 12))
+        row += 1
         row = self._folder_row(frame, row, "Output folder", self.output,
                                "Choose where to save the FLAC downloads")
 
@@ -146,7 +157,8 @@ class App:
 
     def _set_running(self, running):
         state = "disabled" if running else "normal"
-        for w in (self.scan_button, self.start_button, self.batch_box, self.log_check):
+        for w in (self.scan_button, self.start_button, self.batch_box, self.log_check,
+                  *self.mode_buttons):
             w.configure(state=state)
         self.threshold_box.configure(state="disabled" if running else "readonly")
         self.stop_button.configure(state="normal" if running else "disabled")
@@ -165,6 +177,7 @@ class App:
             batch_size=int(size),
             threshold=int(self.threshold.get().rstrip("%")),
             write_skip_log=self.write_log.get(),
+            recursive=self.mode.get() == "root",
         )
 
     def start(self, download: bool):
