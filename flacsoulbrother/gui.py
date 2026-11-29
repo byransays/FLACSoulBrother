@@ -24,7 +24,8 @@ from flacsoulbrother.workflow import (
 APP_NAME = "FLAC Soul Brother"
 SAVED_FIELDS = ("library", "output", "mode", "batch_size", "threshold", "write_log",
                 "sockseek", "sockseek_args", "username", "password", "remember_password",
-                "skip_file", "retry_threshold", "check_updates", "time_limit")
+                "skip_file", "retry_threshold", "check_updates", "time_limit",
+                "show_settings", "show_advanced")
 
 # Colours taken from the icon: deep navy, dark blue cards, a brighter blue accent.
 BG = "#0b1430"
@@ -58,6 +59,8 @@ class App:
         self.root = root
         self.update_checker = update_checker  # None turns update checks off (tests)
         self.update = None
+        self.prepared = None  # a downloaded update waiting to be swapped in
+        self.install_root = updater.install_root()
         self.settings_file = settings_file
         self.downloader_factory = downloader_factory
         self.messages = queue.Queue()
@@ -88,6 +91,9 @@ class App:
         self.skip_file = tk.StringVar()
         self.retry_threshold = tk.StringVar(value=f"{RETRY_THRESHOLD}%")
         self.check_updates = tk.BooleanVar(value=True)
+        self.show_settings = tk.BooleanVar(value=True)  # Options and login shown or folded away
+        self.settings_summary = tk.StringVar()
+        self.show_advanced = tk.BooleanVar(value=False)  # Retry skipped + sockseek settings
         self.update_text = tk.StringVar()
         self.status = tk.StringVar(value="Choose your folders, then click Start.")
         self.current = tk.StringVar(value="")
@@ -113,19 +119,14 @@ class App:
 
         self._build_folders(outer).grid(row=1, column=0, sticky="ew")
 
-        middle = ttk.Frame(outer, style="App.TFrame")
-        middle.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        middle.columnconfigure(0, weight=2, uniform="mid")
-        middle.columnconfigure(1, weight=3, uniform="mid")
-        self._build_options(middle).grid(row=0, column=0, sticky="nsew", padx=(0, 7))
-        self._build_login(middle).grid(row=0, column=1, sticky="nsew", padx=(7, 0))
-        self._build_retry(outer).grid(row=3, column=0, sticky="ew", pady=(10, 0))
-        self._build_advanced(outer).grid(row=4, column=0, sticky="ew", pady=(6, 0))
-        self._build_controls(outer).grid(row=5, column=0, sticky="ew", pady=(8, 0))
-        self._build_progress(outer).grid(row=6, column=0, sticky="nsew", pady=(12, 0))
-        outer.rowconfigure(6, weight=1)
+        self._build_settings_section(outer).grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self._build_advanced(outer).grid(row=3, column=0, sticky="ew", pady=(2, 0))
+        self._build_controls(outer).grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        self._build_progress(outer).grid(row=5, column=0, sticky="nsew", pady=(12, 0))
+        outer.rowconfigure(5, weight=1)
 
         self.root.after(100, self._drain)
+        updater.clean_leftovers(self.install_root)  # the old copy from the last update
         if self.check_updates.get():
             self.root.after(1500, self.check_for_update)
 
@@ -204,8 +205,9 @@ class App:
                   darkcolor=[("disabled", BORDER)], foreground=[("disabled", MUTED)])
         style.configure("Big.TButton", font=self.fonts["button"], padding=(18, 9),
                         background=CARD, lightcolor=CARD, darkcolor=CARD)
+        style.configure("Summary.TLabel", background=BG, foreground=MUTED)
         style.configure("Link.TButton", background=BG, foreground=MUTED, bordercolor=BG,
-                        lightcolor=BG, darkcolor=BG, padding=(0, 2), focuscolor=BG)
+                        lightcolor=BG, darkcolor=BG, padding=(0, 2), focuscolor=BG, width=0)
         style.map("Link.TButton", background=[("active", BG), ("pressed", BG)],
                   foreground=[("active", TEXT)])
 
@@ -279,6 +281,54 @@ class App:
                   style="Muted.TLabel").grid(row=4, column=1, columnspan=2, sticky="w", pady=(2, 0))
         return card
 
+    def _build_settings_section(self, parent):
+        """Options and Soulseek login side by side, under a toggle that folds
+        them into one summary line so the log gets the room."""
+        wrap = ttk.Frame(parent, style="App.TFrame")
+        wrap.columnconfigure(1, weight=1)
+        self.settings_toggle = ttk.Button(wrap, style="Link.TButton",
+                                          command=self._toggle_settings)
+        self.settings_toggle.grid(row=0, column=0, sticky="w")
+        self.settings_summary_label = ttk.Label(wrap, textvariable=self.settings_summary,
+                                                style="Summary.TLabel")
+        self.settings_summary_label.grid(row=0, column=1, sticky="w", padx=(4, 0))
+        middle = ttk.Frame(wrap, style="App.TFrame")
+        middle.columnconfigure(0, weight=2, uniform="mid")
+        middle.columnconfigure(1, weight=3, uniform="mid")
+        self._build_options(middle).grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        self._build_login(middle).grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        self.settings_body = middle
+        for var in (self.batch_size, self.threshold, self.time_limit, self.username,
+                    self.password):
+            var.trace_add("write", lambda *_: self._update_settings_summary())
+        self._show_settings(self.show_settings.get())
+        return wrap
+
+    def _toggle_settings(self):
+        self._show_settings(not self.show_settings.get())
+        self._save()
+
+    def _show_settings(self, show: bool):
+        self.show_settings.set(show)
+        if show:
+            self.settings_body.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+            self.settings_toggle.configure(text="▾  Options and login")
+            self.settings_summary_label.grid_remove()
+        else:
+            self.settings_body.grid_remove()
+            self.settings_toggle.configure(text="▸  Options and login")
+            self.settings_summary_label.grid()
+        self._update_settings_summary()
+
+    def _update_settings_summary(self):
+        user = self.username.get().strip()
+        login = f"signed in as {user}" if user and self.password.get() else "no login entered"
+        limit = self.time_limit.get()
+        self.settings_summary.set(
+            f"{self.batch_size.get()} per batch · {self.threshold.get()} match · "
+            + ("no time limit" if limit == "No limit" else f"{limit} limit")
+            + f" · {login}")
+
     def _build_options(self, parent):
         card = self._card(parent, "Options")
         card.columnconfigure(1, weight=0)
@@ -347,13 +397,17 @@ class App:
             self.skip_file.set(chosen)
 
     def _build_advanced(self, parent):
+        """Retry skipped albums and the sockseek settings, folded away by default."""
         wrap = ttk.Frame(parent, style="App.TFrame")
         wrap.columnconfigure(0, weight=1)
-        self._advanced_open = False
         self.advanced_toggle = ttk.Button(wrap, text="▸  Advanced", style="Link.TButton",
                                           command=self._toggle_advanced)
         self.advanced_toggle.grid(row=0, column=0, sticky="w")
-        card = self._card(wrap)
+        body = ttk.Frame(wrap, style="App.TFrame")
+        body.columnconfigure(0, weight=1)
+        self._build_retry(body).grid(row=0, column=0, sticky="ew")
+        card = self._card(body)
+        card.grid(row=1, column=0, sticky="ew", pady=(10, 0))
         card.columnconfigure(1, weight=1)
         ttk.Label(card, text="sockseek program").grid(row=0, column=0, sticky="w")
         ttk.Entry(card, textvariable=self.sockseek).grid(row=0, column=1, sticky="ew", padx=10)
@@ -364,13 +418,18 @@ class App:
         ttk.Label(card, text="Extra options").grid(row=2, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(card, textvariable=self.sockseek_args).grid(
             row=2, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=(8, 0))
-        self.advanced_card = card
+        self.advanced_card = body
+        self._show_advanced(self.show_advanced.get())
         return wrap
 
     def _toggle_advanced(self):
-        self._advanced_open = not self._advanced_open
-        if self._advanced_open:
-            self.advanced_card.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self._show_advanced(not self.show_advanced.get())
+        self._save()
+
+    def _show_advanced(self, show: bool):
+        self.show_advanced.set(show)
+        if show:
+            self.advanced_card.grid(row=1, column=0, sticky="ew", pady=(4, 0))
             self.advanced_toggle.configure(text="▾  Advanced")
         else:
             self.advanced_card.grid_remove()
@@ -503,9 +562,11 @@ class App:
                         f"Version {self.update.version} was saved to:\n{value}\n\n"
                         "Close this app, unzip the new copy and use it in place of the old "
                         "one. Your settings and progress are kept.")
+                elif kind == "update_ready":
+                    self._update_ready(value)
                 elif kind == "update_error":
                     self.update_text.set(f"Version {self.update.version} is available")
-                    self.update_button.configure(state="normal", text="Download")
+                    self.update_button.configure(state="normal", text="Try again")
                     messagebox.showerror(APP_NAME, f"Couldn't download the update: {value}")
                 elif kind == "error":
                     self._set_running(False)
@@ -671,24 +732,60 @@ class App:
     def _show_update(self, update):
         self.update = update
         self.update_text.set(f"A new version, {update.version}, is available.")
-        self.update_button.configure(state="normal", text="Download")
+        in_place = updater.can_install_in_place(self.install_root)
+        self.update_button.configure(state="normal",
+                                     text="Update now" if in_place else "Download")
         self.update_banner.pack(side="top", fill="x", pady=(12, 0))
 
     def download_update(self):
         update = self.update
+        if self.prepared:
+            return self.restart_to_update()
         if not update or not update.asset_url:
             return self._open_release_page()
+        in_place = updater.can_install_in_place(self.install_root)
         self.update_button.configure(state="disabled", text="Downloading…")
         def progress(done, total):
             if total:
                 self.post("update_text", f"Downloading {update.version}: {done * 100 // total}%")
         def work():
             try:
-                path = updater.download(update, on_progress=progress)
-                self.post("update_done", path)
+                if in_place:
+                    self.post("update_ready", updater.prepare(update, self.install_root,
+                                                              on_progress=progress))
+                else:
+                    self.post("update_done", updater.download(update, on_progress=progress))
             except Exception as err:
                 self.post("update_error", str(err))
         threading.Thread(target=work, daemon=True).start()
+
+    def _update_ready(self, prepared):
+        self.prepared = prepared
+        # Installs on Restart now, or when the app is next closed.
+        self.update_text.set(f"Version {prepared.version} downloaded. Restart to install it.")
+        self.update_button.configure(state="normal", text="Restart now")
+
+    def restart_to_update(self):
+        if self.worker is not None and self.worker.is_alive():
+            if not messagebox.askyesno(
+                    APP_NAME, "An upgrade run is in progress. Stop it and restart now? "
+                    "Your progress is saved; the current album is tried again next run."):
+                return
+            self.on_stop()
+        self.close(relaunch=True)
+
+    def close(self, relaunch: bool = False):
+        """Close the window, swapping in a downloaded update first if there is one."""
+        self._save()
+        if self.prepared:
+            cancel = getattr(self.downloader, "cancel", None)
+            if cancel:
+                cancel()  # never leave sockseek running in the folder being replaced
+            try:
+                updater.launch_helper(self.prepared, relaunch=relaunch)
+            except OSError as err:
+                messagebox.showerror(APP_NAME, f"Couldn't install the update: {err}")
+        self.root.destroy()
 
     def _open_release_page(self):
         import webbrowser
@@ -744,6 +841,6 @@ def launch() -> int:
     height = min(1000, root.winfo_screenheight() - 80)
     root.geometry(f"860x{height}")
     app = App(root)
-    root.protocol("WM_DELETE_WINDOW", lambda: (app._save(), root.destroy()))
+    root.protocol("WM_DELETE_WINDOW", app.close)
     root.mainloop()
     return 0

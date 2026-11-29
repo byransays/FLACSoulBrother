@@ -1,18 +1,29 @@
-"""Check GitHub Releases for a newer version and download the right build.
+"""Check GitHub Releases for a newer version and install it in place.
 
-Nothing is replaced automatically: the app tells you a new version is out,
-and with one click downloads the file for your computer to your Downloads
-folder and shows it, ready to unzip and use in place of the old copy.
+The app tells you a new version is out. One click downloads the build for
+your computer, unpacks it next to the installed copy and checks it. When you
+restart (or close the app), a small helper waits for the app to exit, swaps
+the new copy in where the old one was, puts the old one back if anything goes
+wrong, and opens the new version. Settings and progress live elsewhere, so
+they're kept.
+
+When running from source, or when the app's folder can't be written to, the
+build is downloaded to your Downloads folder instead, to swap in by hand.
 """
 
 import json
 import os
 import platform
 import re
+import shlex
+import shutil
 import ssl
 import subprocess
 import sys
+import tarfile
+import tempfile
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Tuple
@@ -146,3 +157,184 @@ def show_in_folder(path: Path) -> None:
             subprocess.Popen(["xdg-open", str(path.parent)])
     except OSError:
         pass  # the message in the app still says where the file is
+
+
+# ------------------------------------------------------------ install in place
+
+STAGING_PREFIX = ".flacsoulbrother-update-"
+
+
+@dataclass
+class Prepared:
+    """A downloaded and unpacked update, ready to swap in once the app exits."""
+    version: str
+    install_root: Path  # the installed copy: the app folder, or the .app on macOS
+    new_root: Path      # the unpacked new copy, beside it on the same drive
+    staging: Path       # temporary folder holding new_root; removed afterwards
+    relaunch: Path      # what to open afterwards (the .exe, the .app, or the program)
+
+
+def install_root(executable: Optional[str] = None) -> Optional[Path]:
+    """The installed copy to replace, or None when running from source."""
+    if executable is None:
+        if not getattr(sys, "frozen", False):
+            return None
+        executable = sys.executable
+    exe = Path(executable).resolve()
+    for parent in exe.parents:
+        if parent.suffix == ".app":
+            return parent  # macOS: the whole app bundle
+    return exe.parent  # Windows/Linux: the folder holding the program and _internal
+
+
+def can_install_in_place(root: Optional[Path]) -> bool:
+    """True when the old copy can be swapped for the new one without admin rights."""
+    if root is None or not root.exists():
+        return False
+    try:
+        probe = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=root.parent)
+        os.rmdir(probe)
+        probe = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=root)
+        os.rmdir(probe)
+        return True
+    except OSError:
+        return False
+
+
+def clean_leftovers(root: Optional[Path]) -> None:
+    """Remove staging folders and the old copy left by an earlier update."""
+    if root is None:
+        return
+    try:
+        for item in root.parent.iterdir():
+            if item.name.startswith(STAGING_PREFIX) or item.name == root.name + ".old":
+                shutil.rmtree(item, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def unpack(archive: Path, into: Path) -> None:
+    """Unpack a release file. macOS zips go through ditto, which keeps the app
+    bundle's symlinks and permissions; Python's zipfile would lose them."""
+    into.mkdir(parents=True, exist_ok=True)
+    name = archive.name.lower()
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            for member in z.namelist():  # checked before either way of unpacking
+                _check_inside(into, member)
+            if not (sys.platform == "darwin" and shutil.which("ditto")):
+                z.extractall(into)
+                return
+        subprocess.run(["ditto", "-x", "-k", str(archive), str(into)], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True)
+    elif name.endswith((".tar.gz", ".tgz")):
+        with tarfile.open(archive) as t:
+            for member in t.getmembers():
+                _check_inside(into, member.name)
+                if member.issym() or member.islnk():
+                    _check_inside(into, str(Path(member.name).parent / member.linkname))
+            if hasattr(tarfile, "tar_filter"):
+                t.extractall(into, filter="tar")  # keeps permissions, refuses unsafe links
+            else:
+                t.extractall(into)
+    else:
+        raise ValueError(f"Don't know how to unpack {archive.name}")
+
+
+def _check_inside(root: Path, member: str) -> None:
+    target = (root / member).resolve()
+    if target != root.resolve() and root.resolve() not in target.parents:
+        raise ValueError(f"Unsafe path in the update: {member}")
+
+
+def prepare(update: Update, root: Path, executable: Optional[str] = None,
+            on_progress: Callable[[int, int], None] = lambda done, total: None,
+            opener: Callable = _open) -> Prepared:
+    """Download and unpack the update beside the installed copy, and check that
+    it contains the same program. Nothing installed is touched yet."""
+    clean_leftovers(root)
+    staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=root.parent))
+    try:
+        archive = download(update, staging, on_progress=on_progress, opener=opener)
+        unpacked = staging / "new"
+        unpack(archive, unpacked)
+        archive.unlink()
+        exe = Path(executable or sys.executable).resolve()
+        inside = exe.relative_to(root.resolve())  # e.g. "FLAC Soul Brother.exe"
+        candidates = [p for p in unpacked.iterdir() if p.is_dir()]
+        new_root = next((p for p in candidates if (p / inside).is_file()), None)
+        if new_root is None:
+            raise ValueError("The downloaded update doesn't look like this app.")
+        relaunch = root if root.suffix == ".app" else root / inside
+        return Prepared(update.version, root, new_root, staging, relaunch)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def _ps(text) -> str:
+    """Quote for PowerShell single-quoted strings."""
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def helper_script(prepared: Prepared, pid: int, relaunch: bool, windows: bool) -> str:
+    """The script that swaps the copies once the app (``pid``) has exited."""
+    old, new = prepared.install_root, prepared.new_root
+    bak = old.with_name(old.name + ".old")
+    if windows:
+        start = f"Start-Process -FilePath {_ps(prepared.relaunch)}" if relaunch else ""
+        return f"""$ErrorActionPreference = 'Stop'
+try {{ Wait-Process -Id {pid} -Timeout 300 }} catch {{}}
+Start-Sleep -Milliseconds 500
+$old = {_ps(old)}; $new = {_ps(new)}; $bak = {_ps(bak)}
+if (Test-Path -LiteralPath $bak) {{ Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue }}
+$moved = $false
+for ($i = 0; $i -lt 60 -and -not $moved; $i++) {{
+  try {{ Move-Item -LiteralPath $old -Destination $bak; $moved = $true }} catch {{ Start-Sleep -Milliseconds 500 }}
+}}
+if ($moved) {{
+  try {{ Move-Item -LiteralPath $new -Destination $old }}
+  catch {{ Move-Item -LiteralPath $bak -Destination $old }}
+}}
+{start}
+Start-Sleep -Seconds 2
+Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath {_ps(prepared.staging)} -Recurse -Force -ErrorAction SilentlyContinue
+"""
+    q = shlex.quote
+    if relaunch:
+        start = (f"open {q(str(prepared.relaunch))}" if prepared.relaunch.suffix == ".app"
+                 else f"nohup {q(str(prepared.relaunch))} >/dev/null 2>&1 &")
+    else:
+        start = ""
+    return f"""#!/bin/sh
+while kill -0 {pid} 2>/dev/null; do sleep 0.5; done
+rm -rf {q(str(bak))}
+if mv {q(str(old))} {q(str(bak))}; then
+  mv {q(str(new))} {q(str(old))} || mv {q(str(bak))} {q(str(old))}
+fi
+{start}
+sleep 2
+rm -rf {q(str(bak))} {q(str(prepared.staging))}
+"""
+
+
+def launch_helper(prepared: Prepared, relaunch: bool = True) -> None:
+    """Start the swap helper in the background. The app should exit right after."""
+    windows = sys.platform == "win32"
+    script = prepared.staging / ("apply-update.ps1" if windows else "apply-update.sh")
+    script.write_text(helper_script(prepared, os.getpid(), relaunch, windows),
+                      encoding="utf-8")
+    if windows:
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive",
+                          "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                         cwd=str(prepared.staging.parent), creationflags=flags,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
+    else:
+        script.chmod(0o700)
+        subprocess.Popen(["/bin/sh", str(script)], cwd=str(prepared.staging.parent),
+                         start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True)

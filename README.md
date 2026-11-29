@@ -81,11 +81,17 @@ The app isn't code-signed yet, so the first launch shows a warning:
 ### Updates
 
 When the app opens, it checks the Releases page for a newer version. If one is
-out, a bar at the top of the window offers a **Download** button. It saves the
-build for your computer to your Downloads folder and shows it there. Unzip it
-and use it in place of the old copy. Your settings and progress are kept. The
-app never replaces itself. You can turn the check off, or run it by hand, from
-the **Help** menu.
+out, a bar at the top of the window offers **Update now**. That downloads the
+build for your computer and unpacks it next to the installed copy, without
+touching the copy you're running. Click **Restart now** (or just close the
+app) and a small helper waits for the app to exit, swaps the new copy into the
+same folder, and opens it. If the swap fails, the old copy is put back. Your
+settings and progress are kept, because they're stored elsewhere.
+
+If the app's folder can't be changed without admin rights (for example
+`C:\Program Files`), the button says **Download** instead and saves the build to
+your Downloads folder to swap in by hand. You can turn the check off, or run it
+by hand, from the **Help** menu.
 
 Enter your Soulseek username and password in the app. If you don't have an
 account, any new username and password creates one on first login.
@@ -141,8 +147,11 @@ This opens the app window. In the window:
 
 **Scan only** builds the album list without downloading anything.
 
-To retry the albums that were skipped for a low match, use **Retry skipped
-albums**: choose the `skipped files.log` (or leave it blank to use the one in
+Click **Options and login** to fold those two sections into a one-line
+summary, so the log gets more room. The app remembers whether it's open.
+
+To retry the albums that were skipped for a low match, open **Advanced** and
+use **Retry skipped albums**: choose the `skipped files.log` (or leave it blank to use the one in
 the output folder), pick a lower threshold under **Retry at** (default 50%),
 and click **Retry**. The mp3 folder isn't needed for this.
 
