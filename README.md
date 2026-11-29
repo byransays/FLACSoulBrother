@@ -141,8 +141,11 @@ This opens the app window. In the window:
 
 **Scan only** builds the album list without downloading anything.
 
-To retry the albums that were skipped for a low match, use **Retry skipped
-albums**: choose the `skipped files.log` (or leave it blank to use the one in
+Click **Options and login** to fold those two sections into a one-line
+summary, so the log gets more room. The app remembers whether it's open.
+
+To retry the albums that were skipped for a low match, open **Advanced** and
+use **Retry skipped albums**: choose the `skipped files.log` (or leave it blank to use the one in
 the output folder), pick a lower threshold under **Retry at** (default 50%),
 and click **Retry**. The mp3 folder isn't needed for this.
 

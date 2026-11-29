@@ -24,7 +24,8 @@ from flacsoulbrother.workflow import (
 APP_NAME = "FLAC Soul Brother"
 SAVED_FIELDS = ("library", "output", "mode", "batch_size", "threshold", "write_log",
                 "sockseek", "sockseek_args", "username", "password", "remember_password",
-                "skip_file", "retry_threshold", "check_updates", "time_limit")
+                "skip_file", "retry_threshold", "check_updates", "time_limit",
+                "show_settings", "show_advanced")
 
 # Colours taken from the icon: deep navy, dark blue cards, a brighter blue accent.
 BG = "#0b1430"
@@ -88,6 +89,9 @@ class App:
         self.skip_file = tk.StringVar()
         self.retry_threshold = tk.StringVar(value=f"{RETRY_THRESHOLD}%")
         self.check_updates = tk.BooleanVar(value=True)
+        self.show_settings = tk.BooleanVar(value=True)  # Options and login shown or folded away
+        self.settings_summary = tk.StringVar()
+        self.show_advanced = tk.BooleanVar(value=False)  # Retry skipped + sockseek settings
         self.update_text = tk.StringVar()
         self.status = tk.StringVar(value="Choose your folders, then click Start.")
         self.current = tk.StringVar(value="")
@@ -113,17 +117,11 @@ class App:
 
         self._build_folders(outer).grid(row=1, column=0, sticky="ew")
 
-        middle = ttk.Frame(outer, style="App.TFrame")
-        middle.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        middle.columnconfigure(0, weight=2, uniform="mid")
-        middle.columnconfigure(1, weight=3, uniform="mid")
-        self._build_options(middle).grid(row=0, column=0, sticky="nsew", padx=(0, 7))
-        self._build_login(middle).grid(row=0, column=1, sticky="nsew", padx=(7, 0))
-        self._build_retry(outer).grid(row=3, column=0, sticky="ew", pady=(10, 0))
-        self._build_advanced(outer).grid(row=4, column=0, sticky="ew", pady=(6, 0))
-        self._build_controls(outer).grid(row=5, column=0, sticky="ew", pady=(8, 0))
-        self._build_progress(outer).grid(row=6, column=0, sticky="nsew", pady=(12, 0))
-        outer.rowconfigure(6, weight=1)
+        self._build_settings_section(outer).grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self._build_advanced(outer).grid(row=3, column=0, sticky="ew", pady=(2, 0))
+        self._build_controls(outer).grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        self._build_progress(outer).grid(row=5, column=0, sticky="nsew", pady=(12, 0))
+        outer.rowconfigure(5, weight=1)
 
         self.root.after(100, self._drain)
         if self.check_updates.get():
@@ -204,8 +202,9 @@ class App:
                   darkcolor=[("disabled", BORDER)], foreground=[("disabled", MUTED)])
         style.configure("Big.TButton", font=self.fonts["button"], padding=(18, 9),
                         background=CARD, lightcolor=CARD, darkcolor=CARD)
+        style.configure("Summary.TLabel", background=BG, foreground=MUTED)
         style.configure("Link.TButton", background=BG, foreground=MUTED, bordercolor=BG,
-                        lightcolor=BG, darkcolor=BG, padding=(0, 2), focuscolor=BG)
+                        lightcolor=BG, darkcolor=BG, padding=(0, 2), focuscolor=BG, width=0)
         style.map("Link.TButton", background=[("active", BG), ("pressed", BG)],
                   foreground=[("active", TEXT)])
 
@@ -279,6 +278,54 @@ class App:
                   style="Muted.TLabel").grid(row=4, column=1, columnspan=2, sticky="w", pady=(2, 0))
         return card
 
+    def _build_settings_section(self, parent):
+        """Options and Soulseek login side by side, under a toggle that folds
+        them into one summary line so the log gets the room."""
+        wrap = ttk.Frame(parent, style="App.TFrame")
+        wrap.columnconfigure(1, weight=1)
+        self.settings_toggle = ttk.Button(wrap, style="Link.TButton",
+                                          command=self._toggle_settings)
+        self.settings_toggle.grid(row=0, column=0, sticky="w")
+        self.settings_summary_label = ttk.Label(wrap, textvariable=self.settings_summary,
+                                                style="Summary.TLabel")
+        self.settings_summary_label.grid(row=0, column=1, sticky="w", padx=(4, 0))
+        middle = ttk.Frame(wrap, style="App.TFrame")
+        middle.columnconfigure(0, weight=2, uniform="mid")
+        middle.columnconfigure(1, weight=3, uniform="mid")
+        self._build_options(middle).grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        self._build_login(middle).grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        self.settings_body = middle
+        for var in (self.batch_size, self.threshold, self.time_limit, self.username,
+                    self.password):
+            var.trace_add("write", lambda *_: self._update_settings_summary())
+        self._show_settings(self.show_settings.get())
+        return wrap
+
+    def _toggle_settings(self):
+        self._show_settings(not self.show_settings.get())
+        self._save()
+
+    def _show_settings(self, show: bool):
+        self.show_settings.set(show)
+        if show:
+            self.settings_body.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+            self.settings_toggle.configure(text="▾  Options and login")
+            self.settings_summary_label.grid_remove()
+        else:
+            self.settings_body.grid_remove()
+            self.settings_toggle.configure(text="▸  Options and login")
+            self.settings_summary_label.grid()
+        self._update_settings_summary()
+
+    def _update_settings_summary(self):
+        user = self.username.get().strip()
+        login = f"signed in as {user}" if user and self.password.get() else "no login entered"
+        limit = self.time_limit.get()
+        self.settings_summary.set(
+            f"{self.batch_size.get()} per batch · {self.threshold.get()} match · "
+            + ("no time limit" if limit == "No limit" else f"{limit} limit")
+            + f" · {login}")
+
     def _build_options(self, parent):
         card = self._card(parent, "Options")
         card.columnconfigure(1, weight=0)
@@ -347,13 +394,17 @@ class App:
             self.skip_file.set(chosen)
 
     def _build_advanced(self, parent):
+        """Retry skipped albums and the sockseek settings, folded away by default."""
         wrap = ttk.Frame(parent, style="App.TFrame")
         wrap.columnconfigure(0, weight=1)
-        self._advanced_open = False
         self.advanced_toggle = ttk.Button(wrap, text="▸  Advanced", style="Link.TButton",
                                           command=self._toggle_advanced)
         self.advanced_toggle.grid(row=0, column=0, sticky="w")
-        card = self._card(wrap)
+        body = ttk.Frame(wrap, style="App.TFrame")
+        body.columnconfigure(0, weight=1)
+        self._build_retry(body).grid(row=0, column=0, sticky="ew")
+        card = self._card(body)
+        card.grid(row=1, column=0, sticky="ew", pady=(10, 0))
         card.columnconfigure(1, weight=1)
         ttk.Label(card, text="sockseek program").grid(row=0, column=0, sticky="w")
         ttk.Entry(card, textvariable=self.sockseek).grid(row=0, column=1, sticky="ew", padx=10)
@@ -364,13 +415,18 @@ class App:
         ttk.Label(card, text="Extra options").grid(row=2, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(card, textvariable=self.sockseek_args).grid(
             row=2, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=(8, 0))
-        self.advanced_card = card
+        self.advanced_card = body
+        self._show_advanced(self.show_advanced.get())
         return wrap
 
     def _toggle_advanced(self):
-        self._advanced_open = not self._advanced_open
-        if self._advanced_open:
-            self.advanced_card.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self._show_advanced(not self.show_advanced.get())
+        self._save()
+
+    def _show_advanced(self, show: bool):
+        self.show_advanced.set(show)
+        if show:
+            self.advanced_card.grid(row=1, column=0, sticky="ew", pady=(4, 0))
             self.advanced_toggle.configure(text="▾  Advanced")
         else:
             self.advanced_card.grid_remove()
