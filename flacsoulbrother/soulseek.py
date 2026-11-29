@@ -98,7 +98,8 @@ class SockseekDownloader:
         self.password = password
         self.on_output = on_output  # if set, sockseek's output lines go here, not the terminal
 
-    def command(self, artist: str, album: str, target: Path) -> List[str]:
+    def command(self, artist: str, album: str, target: Path, song: bool = False) -> List[str]:
+        """``album`` is the album name, or the track title when ``song`` is True."""
         cmd = [
             self.executable,
             f"{artist} - {album}",
@@ -107,8 +108,11 @@ class SockseekDownloader:
             "--pref-format", "flac",
             *HIGHEST_QUALITY_PREFS,
         ]
-        if Path(self.executable).stem.lower() == "sldl":
-            cmd.append("-a")  # sldl 2.x needs album mode turned on; sockseek 3 defaults to it
+        old_sldl = Path(self.executable).stem.lower() == "sldl"
+        if song and not old_sldl:
+            cmd.append("--song")  # sockseek 3 searches whole albums unless told otherwise
+        elif not song and old_sldl:
+            cmd.append("-a")  # sldl 2.x searches single songs unless told otherwise
         if self.username and self.password:
             cmd += ["--user", self.username, "--pass", self.password]
         return cmd + self.extra_args
@@ -116,9 +120,16 @@ class SockseekDownloader:
     def download(self, artist: str, album: str, target: Path) -> Result:
         """Download one album into ``target`` (an empty staging folder). Success is
         judged by FLAC files actually landing there, not by the exit code alone."""
+        return self._download(self.command(artist, album, target), target)
+
+    def download_track(self, artist: str, title: str, target: Path) -> Result:
+        """Download a single song as FLAC into ``target``."""
+        return self._download(self.command(artist, title, target, song=True), target)
+
+    def _download(self, cmd: List[str], target: Path) -> Result:
         target.mkdir(parents=True, exist_ok=True)
         try:
-            returncode = self._run(self.command(artist, album, target))
+            returncode = self._run(cmd)
         except OSError as err:
             return Result([], f"Couldn't run {self.executable}: {err}")
         flacs = list_flacs(target)

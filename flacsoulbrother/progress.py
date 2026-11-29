@@ -35,6 +35,7 @@ DONE = "done"
 NOT_FOUND = "not_found"
 FAILED = "failed"
 SKIPPED = "skipped_low_match"
+PARTIAL = "partial"  # some of my songs were upgraded, the rest are retried next run
 
 
 class Progress:
