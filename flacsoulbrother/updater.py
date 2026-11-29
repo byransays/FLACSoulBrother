@@ -277,26 +277,81 @@ def _ps(text) -> str:
     return "'" + str(text).replace("'", "''") + "'"
 
 
-def helper_script(prepared: Prepared, pid: int, relaunch: bool, windows: bool) -> str:
-    """The script that swaps the copies once the app (``pid``) has exited."""
+def log_path() -> Path:
+    """Where the swap helper writes what it did, beside the settings file."""
+    from .settings_store import settings_path
+    return settings_path().parent / "update.log"
+
+
+FAILED = "FAILED:"
+
+
+def last_update_problem(log: Optional[Path] = None) -> Optional[str]:
+    """Why the last update didn't install, or None if it did (or none was tried).
+    The log is removed once read, so this is shown once."""
+    log = log or log_path()
+    try:
+        lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return None
+    try:
+        log.unlink()
+    except OSError:
+        pass
+    for line in reversed(lines):
+        if FAILED in line:
+            return line.split(FAILED, 1)[1].strip() or "unknown error"
+    return None
+
+
+def helper_script(prepared: Prepared, pid: int, relaunch: bool, windows: bool,
+                  log: Optional[Path] = None) -> str:
+    """The script that swaps the copies once the app (``pid``) has exited. It
+    logs each step, never leaves the app missing, and always reopens it (the
+    new copy, or the old one if the swap failed) when ``relaunch`` is set."""
     old, new = prepared.install_root, prepared.new_root
     bak = old.with_name(old.name + ".old")
+    log = log or log_path()
     if windows:
-        start = f"Start-Process -FilePath {_ps(prepared.relaunch)}" if relaunch else ""
+        start = (f"Start-Process -FilePath $relaunch -WorkingDirectory "
+                 f"(Split-Path -LiteralPath $relaunch)" if relaunch else "")
         return f"""$ErrorActionPreference = 'Stop'
-try {{ Wait-Process -Id {pid} -Timeout 300 }} catch {{}}
-Start-Sleep -Milliseconds 500
+$ProgressPreference = 'SilentlyContinue'
+$log = {_ps(log)}
+function Log([string]$m) {{
+  try {{
+    New-Item -ItemType Directory -Force -Path (Split-Path -LiteralPath $log) | Out-Null
+    Add-Content -LiteralPath $log -Value ((Get-Date -Format s) + ' ' + $m) -Encoding UTF8
+  }} catch {{}}
+}}
 $old = {_ps(old)}; $new = {_ps(new)}; $bak = {_ps(bak)}
-if (Test-Path -LiteralPath $bak) {{ Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue }}
-$moved = $false
-for ($i = 0; $i -lt 60 -and -not $moved; $i++) {{
-  try {{ Move-Item -LiteralPath $old -Destination $bak; $moved = $true }} catch {{ Start-Sleep -Milliseconds 500 }}
+$relaunch = {_ps(prepared.relaunch)}
+try {{
+  Log 'Installing {prepared.version}: waiting for the app (pid {pid}) to close'
+  for ($i = 0; $i -lt 240 -and (Get-Process -Id {pid} -ErrorAction SilentlyContinue); $i++) {{
+    Start-Sleep -Milliseconds 500
+  }}
+  Start-Sleep -Milliseconds 500
+  if (Test-Path -LiteralPath $bak) {{ Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue }}
+  $moved = $false; $why = ''
+  for ($i = 0; $i -lt 120 -and -not $moved; $i++) {{
+    try {{ [System.IO.Directory]::Move($old, $bak); $moved = $true }}
+    catch {{ $why = $_.Exception.Message; Start-Sleep -Milliseconds 500 }}
+  }}
+  if (-not $moved) {{
+    Log ('{FAILED} the app folder is in use and could not be replaced (' + $why + ')')
+  }} else {{
+    try {{ [System.IO.Directory]::Move($new, $old); Log 'Installed {prepared.version}' }}
+    catch {{
+      Log ('{FAILED} could not move the new version into place (' + $_.Exception.Message + ')')
+      [System.IO.Directory]::Move($bak, $old)
+    }}
+  }}
+}} catch {{
+  Log ('{FAILED} ' + $_.Exception.Message)
+}} finally {{
+  try {{ {start} }} catch {{ Log ('Could not reopen the app: ' + $_.Exception.Message) }}
 }}
-if ($moved) {{
-  try {{ Move-Item -LiteralPath $new -Destination $old }}
-  catch {{ Move-Item -LiteralPath $bak -Destination $old }}
-}}
-{start}
 Start-Sleep -Seconds 2
 Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath {_ps(prepared.staging)} -Recurse -Force -ErrorAction SilentlyContinue
@@ -306,12 +361,23 @@ Remove-Item -LiteralPath {_ps(prepared.staging)} -Recurse -Force -ErrorAction Si
         start = (f"open {q(str(prepared.relaunch))}" if prepared.relaunch.suffix == ".app"
                  else f"nohup {q(str(prepared.relaunch))} >/dev/null 2>&1 &")
     else:
-        start = ""
+        start = ":"
     return f"""#!/bin/sh
-while kill -0 {pid} 2>/dev/null; do sleep 0.5; done
+LOG={q(str(log))}
+log() {{ mkdir -p "$(dirname "$LOG")" 2>/dev/null; echo "$(date '+%Y-%m-%dT%H:%M:%S') $1" >> "$LOG" 2>/dev/null; }}
+log 'Installing {prepared.version}: waiting for the app (pid {pid}) to close'
+i=0
+while kill -0 {pid} 2>/dev/null && [ $i -lt 240 ]; do sleep 0.5; i=$((i+1)); done
 rm -rf {q(str(bak))}
 if mv {q(str(old))} {q(str(bak))}; then
-  mv {q(str(new))} {q(str(old))} || mv {q(str(bak))} {q(str(old))}
+  if mv {q(str(new))} {q(str(old))}; then
+    log 'Installed {prepared.version}'
+  else
+    log '{FAILED} could not move the new version into place'
+    mv {q(str(bak))} {q(str(old))}
+  fi
+else
+  log '{FAILED} could not move the old version aside'
 fi
 {start}
 sleep 2
@@ -319,19 +385,36 @@ rm -rf {q(str(bak))} {q(str(prepared.staging))}
 """
 
 
+def _powershell() -> str:
+    """The built-in Windows PowerShell, by full path so PATH can't hide it."""
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    exe = Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return str(exe) if exe.is_file() else "powershell"
+
+
 def launch_helper(prepared: Prepared, relaunch: bool = True) -> None:
     """Start the swap helper in the background. The app should exit right after."""
     windows = sys.platform == "win32"
     script = prepared.staging / ("apply-update.ps1" if windows else "apply-update.sh")
+    # Windows PowerShell 5.1 reads a script without a BOM in the old ANSI code
+    # page, which would mangle any non-English letters in the folder paths.
     script.write_text(helper_script(prepared, os.getpid(), relaunch, windows),
-                      encoding="utf-8")
+                      encoding="utf-8-sig" if windows else "utf-8")
     if windows:
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive",
-                          "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                         cwd=str(prepared.staging.parent), creationflags=flags,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, close_fds=True)
+        cmd = [_powershell(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+               "-ExecutionPolicy", "Bypass", "-File", str(script)]
+        # A hidden console of its own. Started with DETACHED_PROCESS (no console
+        # at all), Windows PowerShell exits at once without running the script.
+        # cwd is outside the app folder, which can't be moved while it's in use.
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        subprocess.Popen(cmd, cwd=str(prepared.install_root.parent),
+                         creationflags=subprocess.CREATE_NO_WINDOW
+                         | subprocess.CREATE_NEW_PROCESS_GROUP,
+                         startupinfo=startupinfo, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True)
     else:
         script.chmod(0o700)
         subprocess.Popen(["/bin/sh", str(script)], cwd=str(prepared.staging.parent),

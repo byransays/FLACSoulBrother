@@ -902,10 +902,35 @@ def test_update_is_prepared_beside_the_install_and_swapped_in(tmp_path):
     assert prepared.staging.parent == root.resolve().parent
 
     script = tmp_path / "apply.sh"
-    script.write_text(helper_script(prepared, pid=999999999, relaunch=False, windows=False))
+    log = tmp_path / "settings" / "update.log"
+    script.write_text(helper_script(prepared, pid=999999999, relaunch=False, windows=False,
+                                    log=log))
     subprocess.run(["/bin/sh", str(script)], check=True, timeout=30)
     assert exe.read_text() == "new" and (root / "_internal" / "lib.txt").read_text() == "new"
     assert sorted(p.name for p in root.parent.iterdir()) == ["FLAC Soul Brother"]
+    assert "Installed 9.1.0" in log.read_text()
+    from flacsoulbrother.updater import last_update_problem
+    assert last_update_problem(log) is None and not log.exists()
+
+
+def test_failed_swap_is_logged_and_reported_once(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from flacsoulbrother.updater import Prepared, helper_script, last_update_problem
+    if sys.platform == "win32":
+        pytest.skip("the swap script tested here is the macOS/Linux one")
+    root, exe = make_install(tmp_path, "old")
+    staging = tmp_path / ".stage"
+    staging.mkdir()
+    p = Prepared("9.1.0", root, staging / "new" / "missing", staging, exe)
+    log = tmp_path / "update.log"
+    script = tmp_path / "apply.sh"
+    script.write_text(helper_script(p, pid=999999999, relaunch=False, windows=False, log=log))
+    subprocess.run(["/bin/sh", str(script)], check=True, timeout=30)
+    assert exe.read_text() == "old"  # the old copy is put back
+    assert "could not move the new version" in last_update_problem(log)
+    assert last_update_problem(log) is None  # shown once
 
 
 def test_update_that_is_not_this_app_is_rejected(tmp_path):
@@ -947,10 +972,44 @@ def test_windows_swap_script_quotes_paths(tmp_path):
     from flacsoulbrother.updater import Prepared, helper_script
     p = Prepared("9.1.0", Path("C:/Apps/Bryan's FSB"), Path("C:/Apps/.stage/new/FSB"),
                  Path("C:/Apps/.stage"), Path("C:/Apps/Bryan's FSB/FLAC Soul Brother.exe"))
-    text = helper_script(p, pid=42, relaunch=True, windows=True)
-    assert "Wait-Process -Id 42" in text and "Bryan''s FSB" in text
-    assert "Start-Process" in text
-    assert "Start-Process" not in helper_script(p, pid=42, relaunch=False, windows=True)
+    log = Path("C:/Users/Bryan/AppData/Roaming/FLACSoulBrother/update.log")
+    text = helper_script(p, pid=42, relaunch=True, windows=True, log=log)
+    assert "Get-Process -Id 42" in text and "Bryan''s FSB" in text
+    assert "Start-Process" in text and "finally" in text  # reopened even if the swap fails
+    assert "FAILED:" in text and "update.log" in text
+    assert "Start-Process" not in helper_script(p, pid=42, relaunch=False, windows=True, log=log)
+
+
+def test_windows_helper_is_written_with_a_bom_and_started_hidden(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+    from flacsoulbrother import updater
+    calls = []
+
+    class FakePopen:
+        def __init__(self, cmd, **kw):
+            calls.append((cmd, kw))
+
+    class FakeStartupInfo:
+        dwFlags = 0
+        wShowWindow = 1
+
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    for name, value in [("CREATE_NO_WINDOW", 0x08000000), ("CREATE_NEW_PROCESS_GROUP", 0x200),
+                        ("STARTF_USESHOWWINDOW", 1),
+                        ("SW_HIDE", 0), ("STARTUPINFO", FakeStartupInfo)]:
+        monkeypatch.setattr(subprocess, name, value, raising=False)
+    monkeypatch.setattr(updater, "log_path", lambda: tmp_path / "update.log")
+    p = updater.Prepared("9.1.0", tmp_path / "FSB", tmp_path / "s" / "new" / "FSB",
+                         tmp_path / "s", tmp_path / "FSB" / "FSB.exe")
+    p.staging.mkdir()
+    updater.launch_helper(p)
+    assert (p.staging / "apply-update.ps1").read_bytes().startswith(b"\xef\xbb\xbf")
+    (cmd, kw), = calls
+    assert kw["cwd"] == str(tmp_path)  # outside the folder being replaced
+    assert "-File" in cmd and "Hidden" in cmd
+    assert kw["creationflags"] == 0x08000000 | 0x200  # a hidden console, not DETACHED_PROCESS
 
 
 # Soulseek login

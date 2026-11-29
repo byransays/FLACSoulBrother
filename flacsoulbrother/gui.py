@@ -127,6 +127,12 @@ class App:
 
         self.root.after(100, self._drain)
         updater.clean_leftovers(self.install_root)  # the old copy from the last update
+        problem = updater.last_update_problem() if self.install_root else None
+        if problem:
+            self.root.after(300, lambda: messagebox.showwarning(
+                APP_NAME, f"The last update didn't install: {problem}\n\n"
+                "You're still on the version you had. You can try again, or download "
+                "it from the releases page."))
         if self.check_updates.get():
             self.root.after(1500, self.check_for_update)
 
