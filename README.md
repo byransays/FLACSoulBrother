@@ -30,10 +30,15 @@ never changed. The FLAC copies are saved to a separate output folder.
    album name (30%), the track titles (50%) and the track count (20%). If no
    result reaches the **match threshold**, nothing is downloaded: the album is
    listed in `skipped files.log` (which you can turn off) and tried again next
-   run. Among the results that pass, the one with the most of your songs wins,
-   and sockseek's quality ranking breaks ties: 24-bit and 88.2 kHz+ (hi-res)
+   run. Among the results that pass, a standard album always comes before a
+   live, acoustic, unplugged, demo or similar version, even when that version
+   is better quality; such a version is only used when no standard one passes
+   (unless your own album or song is itself live or acoustic, then it's a
+   normal match). Next, the one with the most of your songs wins, and
+   sockseek's quality ranking breaks ties: 24-bit and 88.2 kHz+ (hi-res)
    above 16-bit/44.1 kHz, with CD-quality FLAC still used when that's all
-   there is.
+   there is. The same goes for songs: a studio take beats a "(Live)" one.
+   This needs no extra searches; it only changes the order results are tried.
 4. **Downloads only your songs.** From the chosen folder, only the FLACs that
    match one of your mp3s are fetched, plus its cover image, all in one go.
    Songs on the album that you don't have aren't downloaded at all, and songs

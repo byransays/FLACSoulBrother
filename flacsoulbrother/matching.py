@@ -149,7 +149,46 @@ def is_partial_album(tracks: List[Track], few: int = 3) -> bool:
     return len(tracks) <= few
 
 
+# Words that mark a release (or a song) as another take of the studio album:
+# live recordings, acoustic/unplugged sets, demos and the like. A result whose
+# folder or song names say so is only used when no standard version is found,
+# even if it's the better quality. Words already in my own album or song names
+# don't count, so a live album I own still matches its live FLAC.
+VARIANT_WORDS = re.compile(
+    r"\b(live|acoustic|unplugged|concert|demos?|rehearsals?|bootleg|"
+    r"karaoke|instrumentals?|stripped|session|sessions)\b",
+    re.I,
+)
+# In a song name, only a word in brackets or after " - " counts, so a song
+# called "Live Forever" isn't taken for a live recording.
+_SONG_VARIANT = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]|\s-\s.*$")
+
+
+def variant_words(text: str) -> set:
+    return {m.lower() for m in VARIANT_WORDS.findall(text or "")}
+
+
+def song_variant_words(name: str) -> set:
+    """Variant words in a song's extras, e.g. "Song (Live at Leeds)" -> {live}."""
+    stem = re.sub(r"^\s*\d{1,3}\s*[-._)]*\s*", "", name)  # "03 - Song" -> "Song"
+    return set().union(*(variant_words(m) for m in _SONG_VARIANT.findall(stem)))
+
+
+def variant_kind(folder_names: List[str], song_names: List[str], mine: List[str]) -> str:
+    """'' for a standard release, otherwise the variant word that gave it away
+    (e.g. 'live'). ``folder_names`` are the result's album folder (and its
+    parent); ``song_names`` the files that would be kept; ``mine`` my artist,
+    album and song names, whose own words never count against a result."""
+    own = set().union(*(variant_words(t) for t in mine)) if mine else set()
+    found = set().union(*(variant_words(f) for f in folder_names)) if folder_names else set()
+    for name in song_names:
+        found |= song_variant_words(name)
+    found -= own
+    return sorted(found)[0] if found else ""
+
+
 MIN_TRACK_SIMILARITY = 0.6
+VARIANT_SONG_PENALTY = 0.2  # a studio take of my song beats a live one in the same folder
 
 
 def match_tracks(mine: List[Track], downloaded: List[Path]) -> Dict[Path, Path]:
@@ -162,6 +201,8 @@ def match_tracks(mine: List[Track], downloaded: List[Path]) -> Dict[Path, Path]:
             score = similarity(m.title, t.title)
             if m.number and t.number and m.number == t.number:
                 score += 0.15  # same track number breaks ties between similar titles
+            if song_variant_words(t.title) - variant_words(m.title):
+                score -= VARIANT_SONG_PENALTY  # "Song (Live)" when mine is just "Song"
             if score >= MIN_TRACK_SIMILARITY:
                 pairs.append((score, m.path, t.path))
     result, used = {}, set()
