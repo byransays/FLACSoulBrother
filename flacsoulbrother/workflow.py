@@ -16,7 +16,8 @@ from typing import Callable, Dict, List, Optional
 
 from flacsoulbrother import progress as prog
 from flacsoulbrother.library import DISC_FOLDER, Album, scan_albums
-from flacsoulbrother.matching import is_partial_album, match_tracks, score_album, track_info
+from flacsoulbrother.matching import (is_partial_album, match_tracks, score_album, track_info,
+                                      variant_kind)
 from flacsoulbrother.soulseek import (
     DEFAULT_TIME_LIMIT, LoginError, Result, SockseekDownloader, album_dir, describe_quality, find_executable,
     list_flacs, safe_name,
@@ -357,16 +358,22 @@ class Run:
             return Result([], "stopped", cancelled=True)
 
         titles = [t.title for t in todo]
+        mine = self._own_names(row, todo)
         scored = []
         for c in candidates:  # in sockseek's order, which ranks the best quality first
             picked = list(match_tracks(todo, c.files).values()) if todo else list(c.files)
             score = score_album(artist, album, titles, count, picked) if picked else 0
             scored.append((c, picked, score))
         passing = [x for x in scored if x[1] and x[2] >= s.threshold]
-        # Most of my songs first; among equals keep sockseek's quality order.
-        passing.sort(key=lambda x: -len(x[1]))
+        kinds = {id(x[0]): self._variant_of(x[0], x[1], mine) for x in passing}
+        # Standard releases before live/acoustic ones, even of better quality;
+        # then most of my songs; among equals keep sockseek's quality order.
+        passing.sort(key=lambda x: (bool(kinds[id(x[0])]), -len(x[1])))
+        variants = sum(1 for k in kinds.values() if k)
         self.log(f"  {len(candidates)} result{'' if len(candidates) == 1 else 's'} found, "
-                 f"{len(passing)} at or above {s.threshold}% match")
+                 f"{len(passing)} at or above {s.threshold}% match"
+                 + (f" ({variants} live/acoustic or other version{'' if variants == 1 else 's'}"
+                    " kept as a fallback)" if variants else ""))
 
         if not passing:
             if partial:
@@ -385,8 +392,10 @@ class Run:
         result = Result([], "no FLAC found")
         for c, picked, score in passing[:self.MAX_DOWNLOAD_TRIES]:
             folder = c.files[0].parent.name or c.files[0].name
+            kind = kinds[id(c)]
             self.log(f"  Downloading {len(picked)} FLAC{'' if len(picked) == 1 else 's'} "
                      f"({score}% match) from {c.user}: {folder}"
+                     + (f", a {kind} version as no standard one was found" if kind else "")
                      + (f", leaving {len(c.files) - len(picked)} songs you don't have"
                         if len(c.files) > len(picked) else ""))
             if len(picked) == len(c.files) or not hasattr(downloader, "download_files"):
@@ -418,13 +427,31 @@ class Run:
             candidates = downloader.search(artist, track.title, song=True)
         except ValueError:
             return downloader.download_track(artist, track.title, target)
-        for c in candidates:
-            if match_tracks([track], c.files):
-                return downloader.download_link(c.link, target)
+        mine = [artist, track.title]
+        matching = [c for c in candidates if match_tracks([track], c.files)]
+        # A studio take first; a live/acoustic one only if that's all there is.
+        matching.sort(key=lambda c: bool(self._variant_of(c, c.files, mine)))
+        if matching:
+            return downloader.download_link(matching[0].link, target)
         if getattr(downloader, "cancelled", lambda: False)():
             return Result([], "stopped", cancelled=True)
         self.log(f"  No matching FLAC for \"{track.title}\" in the search results")
         return Result([], "no FLAC found")
+
+    def _own_names(self, row: dict, todo) -> List[str]:
+        """My artist, album, folder and song names: variant words in these
+        (say, a live album I own) never count against a search result."""
+        names = [row["album_artist"], row["album"], Path(row["source_folder"]).name]
+        source = self.albums.get(row["source_folder"])
+        tracks = [track_info(t) for t in source.tracks] if source else list(todo)
+        return names + [t.title for t in tracks] + [t.path.stem for t in tracks]
+
+    @staticmethod
+    def _variant_of(candidate, picked, mine: List[str]) -> str:
+        """'' for a standard release, else e.g. 'live' or 'acoustic'."""
+        folder = candidate.files[0].parent
+        folders = [folder.name, folder.parent.name]
+        return variant_kind(folders, [p.name for p in picked], mine)
 
     @staticmethod
     def _copy_cover_art(folder: Path, final: Path) -> None:

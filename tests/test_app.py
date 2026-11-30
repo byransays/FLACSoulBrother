@@ -784,6 +784,105 @@ def test_only_my_songs_are_downloaded_from_the_best_match(library, tmp_path):
     assert read_progress(out)["First"]["status"] == prog.DONE
 
 
+def whole_album(tmp_path, artist, album, songs):
+    folder_ = tmp_path / "Music" / artist / album
+    folder_.mkdir(parents=True)
+    for i, song in enumerate(songs, start=1):
+        (folder_ / f"{i:02} {song}.mp3").write_bytes(b"")
+    out = tmp_path / "out"
+    out.mkdir()
+    return tmp_path / "Music", out
+
+
+SONGS = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+
+
+def test_standard_album_beats_a_better_quality_live_one(tmp_path):
+    from flacsoulbrother.workflow import Run, Settings
+    library, out = whole_album(tmp_path, "Band", "Studio LP", SONGS)
+    tracks = [f"{i:02} {s}" for i, s in enumerate(SONGS, start=1)]
+    d = SearchingDownloader({"Studio LP": [  # sockseek's order: best quality first
+        folder("hires", "Band - Studio LP (Live at Leeds) [24-96]", tracks),
+        folder("unplug", "Band - Studio LP Acoustic", tracks),
+        folder("cd", "Band - Studio LP [16-44]", tracks),
+    ]})
+    logs = []
+    run = Run(Settings(library, out, batch_size=50), log=logs.append)
+    run.download_all(run.scan(), d, lambda n: True)
+    assert len(d.searches) == 1 and len(d.downloads) == 1
+    assert read_progress(out)["Studio LP"]["status"] == prog.DONE
+    assert any("from cd:" in line for line in logs)
+    assert any("2 live/acoustic" in line for line in logs)
+
+
+def test_live_album_is_used_when_no_standard_one_is_found(tmp_path):
+    from flacsoulbrother.workflow import Run, Settings
+    library, out = whole_album(tmp_path, "Band", "Studio LP", SONGS)
+    tracks = [f"{i:02} {s}" for i, s in enumerate(SONGS, start=1)]
+    d = SearchingDownloader({"Studio LP": [folder("u", "Band - Studio LP (Live)", tracks)]})
+    logs = []
+    run = Run(Settings(library, out, batch_size=50), log=logs.append)
+    run.download_all(run.scan(), d, lambda n: True)
+    assert len(d.downloads) == 1
+    assert read_progress(out)["Studio LP"]["status"] == prog.DONE
+    assert any("a live version as no standard one was found" in line for line in logs)
+
+
+def test_my_own_live_album_is_not_treated_as_a_variant(tmp_path):
+    from flacsoulbrother.workflow import Run, Settings
+    library, out = whole_album(tmp_path, "Band", "Live at Leeds", SONGS)
+    tracks = [f"{i:02} {s}" for i, s in enumerate(SONGS, start=1)]
+    d = SearchingDownloader({"Live at Leeds": [
+        folder("hires", "Band - Live at Leeds [24-96]", tracks),
+        folder("cd", "Band - Live at Leeds", tracks),
+    ]})
+    logs = []
+    run = Run(Settings(library, out, batch_size=50), log=logs.append)
+    run.download_all(run.scan(), d, lambda n: True)
+    assert any("from hires:" in line for line in logs)
+    assert not any("live/acoustic" in line for line in logs)
+
+
+def test_variant_words():
+    from flacsoulbrother.matching import variant_kind
+    # A song called "Live Forever" is not a live recording.
+    assert variant_kind(["Oasis", "Definitely Maybe"], ["08 Live Forever.flac"],
+                        ["Oasis", "Definitely Maybe", "Live Forever"]) == ""
+    # Nor is the band Live.
+    assert variant_kind(["Live", "Throwing Copper"], ["01 Selling the Drama.flac"],
+                        ["Live", "Throwing Copper"]) == ""
+    assert variant_kind(["Nirvana", "MTV Unplugged in New York"], ["01 About a Girl.flac"],
+                        ["Nirvana", "Nevermind", "About a Girl"]) == "unplugged"
+    assert variant_kind(["X", "Album"], ["03 - Song (Acoustic).flac"],
+                        ["X", "Album", "Song"]) == "acoustic"
+    assert variant_kind(["X", "Album"], ["03 - Song - Live at Wembley.flac"],
+                        ["X", "Album", "Song"]) == "live"
+
+
+def test_studio_take_of_a_song_beats_a_live_bonus_track(tmp_path):
+    from flacsoulbrother.matching import Track, match_tracks
+    mine = [Track(tmp_path / "Song.mp3", "Song")]
+    live, studio = tmp_path / "12 Song (Live).flac", tmp_path / "Song.flac"
+    for p in (live, studio):
+        p.write_bytes(b"")
+    assert match_tracks(mine, [live, studio]) == {mine[0].path: studio}
+
+
+def test_song_search_prefers_a_studio_take(tmp_path):
+    from flacsoulbrother.matching import Track
+    from flacsoulbrother.workflow import Run, Settings
+    out = tmp_path / "out"
+    out.mkdir()
+    live = Candidate("a", [PurePosixPath("Music/Band - Live/03 Song (Live).flac")],
+                     "slsk://a/live.flac")
+    studio = Candidate("b", [PurePosixPath("Music/Band - LP/03 Song.flac")],
+                       "slsk://b/studio.flac")
+    d = SearchingDownloader({"Song": [live, studio]})
+    run = Run(Settings(tmp_path, out, batch_size=50), log=lambda t: None)
+    run._fetch_song(d, "Band", Track(tmp_path / "03 Song.mp3", "Song", 3), tmp_path / "s")
+    assert d.downloads == [["03 Song.flac"]]
+
+
 def test_songs_upgraded_earlier_are_not_fetched_again(library, tmp_path):
     from flacsoulbrother.workflow import Run, Settings
     out = tmp_path / "out"
